@@ -27,10 +27,14 @@ export const errorHandler = (error: Error, req: Request, res: Response, _next: N
 	}
 
 	if (finalError instanceof AppError) {
+		const code =
+			finalError.errorCode ??
+			("code" in finalError && typeof finalError.code === "string" ? finalError.code : "APP_ERROR");
 		return res.status(finalError.statusCode).json({
 			status: "error",
-			code: (finalError as any).code || "APP_ERROR",
+			code,
 			message: finalError.message,
+			...(finalError.requestId && { requestId: finalError.requestId }),
 			...(finalError instanceof ValidationError && {
 				errors: finalError.errors,
 			}),

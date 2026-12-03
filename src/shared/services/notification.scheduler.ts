@@ -1,4 +1,6 @@
 import cron from "node-cron";
+import { BirthdayService } from "../../api/services/birthday.service";
+import { WhatsAppService } from "../../api/services/whatsapp.service";
 import { appLogger } from "../../shared/utils/logger";
 import { NotificationService } from "./notification.service";
 
@@ -17,41 +19,73 @@ import { NotificationService } from "./notification.service";
  * - Machine add-on lifecycle: daily at 09:30.
  */
 export function startNotificationScheduler(): void {
-    const notifications = new NotificationService();
+	const notifications = new NotificationService();
+	const birthdays = new BirthdayService();
+	const whatsApp = new WhatsAppService();
+	void whatsApp.ensureOmniWebhook().catch((error) => {
+		appLogger.error("Omni WhatsApp webhook setup failed", {
+			error: error instanceof Error ? error.message : String(error),
+		});
+	});
+	cron.schedule(
+		"0 3 * * *",
+		async () => {
+			try {
+				await whatsApp.pruneOldOmniWebhookEvents();
+			} catch (error) {
+				appLogger.error("Omni webhook event cleanup failed", {
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+		},
+		{ noOverlap: true },
+	);
 
-    cron.schedule("*/10 * * * *", async () => {
-        try {
-            await notifications.notifyAttendanceBatches();
-        } catch (error) {
-            appLogger.error("attendance batch notification job failed", { error });
-        }
-    });
+	cron.schedule(
+		"* * * * *",
+		async () => {
+			try {
+				await birthdays.sendDueBirthdays();
+			} catch (error) {
+				appLogger.error("birthday WhatsApp job failed", { error });
+			}
+		},
+		{ noOverlap: true },
+	);
 
-    cron.schedule("0 9 * * *", async () => {
-        try {
-            await notifications.notifySubscriptionLifecycle();
-        } catch (error) {
-            appLogger.error("subscription lifecycle job failed", { error });
-        }
-    });
+	cron.schedule("*/10 * * * *", async () => {
+		try {
+			await notifications.notifyAttendanceBatches();
+		} catch (error) {
+			appLogger.error("attendance batch notification job failed", { error });
+		}
+	});
 
-    cron.schedule("15 9 * * *", async () => {
-        try {
-            await notifications.notifyMembershipLifecycle();
-        } catch (error) {
-            appLogger.error("membership lifecycle job failed", { error });
-        }
-    });
+	cron.schedule("0 9 * * *", async () => {
+		try {
+			await notifications.notifySubscriptionLifecycle();
+		} catch (error) {
+			appLogger.error("subscription lifecycle job failed", { error });
+		}
+	});
 
-    cron.schedule("30 9 * * *", async () => {
-        try {
-            await notifications.notifyMachineAddonLifecycle();
-        } catch (error) {
-            appLogger.error("machine add-on lifecycle job failed", { error });
-        }
-    });
+	cron.schedule("15 9 * * *", async () => {
+		try {
+			await notifications.notifyMembershipLifecycle();
+		} catch (error) {
+			appLogger.error("membership lifecycle job failed", { error });
+		}
+	});
 
-    appLogger.info("Notification scheduler started");
+	cron.schedule("30 9 * * *", async () => {
+		try {
+			await notifications.notifyMachineAddonLifecycle();
+		} catch (error) {
+			appLogger.error("machine add-on lifecycle job failed", { error });
+		}
+	});
+
+	appLogger.info("Notification and birthday schedulers started");
 }
 
 /*

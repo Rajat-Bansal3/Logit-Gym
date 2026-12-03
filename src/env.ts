@@ -17,6 +17,8 @@ const envSchema = z.object({
 	RAZORPAY_KEY_ID: z.coerce.string(),
 	RAZORPAY_KEY_SECRET: z.coerce.string(),
 	RAZORPAY_WEBHOOK_SECRET: z.coerce.string(),
+	OMNI_API_KEY: z.string().min(1).optional(),
+	OMNI_WEBHOOK_URL: z.string().url().optional(),
 	NODE_ENV: z.enum(["development", "testing", "production"]).default("development"),
 	PLANS_API_KEY: z.string().min(1),
 	ADMIN_USER_IDS: z.string().default(""),

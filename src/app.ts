@@ -3,6 +3,7 @@ import cors from "cors";
 import express from "express";
 import helmet from "helmet";
 import { WebhookController } from "./api/controller/webhook.controller";
+import { whatsAppController } from "./api/controller/whatsapp.controller";
 import { errorHandler } from "./api/middleware/error.middleware";
 // import {
 // httpLogger,
@@ -32,6 +33,11 @@ export const createApp = () => {
 		express.raw({ type: "application/json" }),
 		webhookController.handleRazorpay,
 	);
+	app.post(
+		"/api/v1/webhooks/omni",
+		express.raw({ type: "application/json", limit: "1mb" }),
+		whatsAppController.handleOmniWebhook,
+	);
 	app.use(express.json({ limit: "10mb" }));
 
 	app.use(express.urlencoded({ extended: true, limit: "2mb", parameterLimit: 5000 }));
@@ -58,7 +64,10 @@ export const createApp = () => {
 	app.use("/api/v1/payments", require("./api/routes/v1/payment.routes").default);
 	app.use("/api/v1/inventory", require("./api/routes/v1/inventory.routes").default);
 	app.use("/api/v1/member", require("./api/routes/v1/member-side.routes").default);
-	app.use("/admin", express.static(path.join(process.cwd(), "admin-panel"), { index: "index.html" }));
+	app.use(
+		"/admin",
+		express.static(path.join(process.cwd(), "admin-panel"), { index: "index.html" }),
+	);
 
 	app.use(notFoundHandler);
 	app.use(errorHandler);

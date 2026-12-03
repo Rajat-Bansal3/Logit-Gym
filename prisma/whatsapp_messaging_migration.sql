@@ -11,6 +11,12 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 
+ALTER TYPE "WhatsAppMessageStatus" ADD VALUE IF NOT EXISTS 'QUEUED';
+ALTER TYPE "WhatsAppMessageStatus" ADD VALUE IF NOT EXISTS 'DELIVERED';
+ALTER TYPE "WhatsAppMessageStatus" ADD VALUE IF NOT EXISTS 'READ';
+ALTER TYPE "WhatsAppMessageStatus" ADD VALUE IF NOT EXISTS 'UNKNOWN';
+ALTER TYPE "WhatsAppMessageStatus" ADD VALUE IF NOT EXISTS 'CANCELLED';
+
 DO $$ BEGIN
   CREATE TYPE "WhatsAppWalletTransactionKind" AS ENUM
     ('TOP_UP', 'MESSAGE_CHARGE', 'MESSAGE_REFUND');
@@ -20,11 +26,29 @@ END $$;
 CREATE TABLE IF NOT EXISTS "whatsapp_global_settings" (
   "id" TEXT NOT NULL DEFAULT 'global',
   "pricePerMessagePaise" INTEGER,
+  "utilityPricePerMessagePaise" INTEGER NOT NULL DEFAULT 23,
+  "marketingPricePerMessagePaise" INTEGER NOT NULL DEFAULT 90,
   "lowBalanceThresholdPaise" INTEGER NOT NULL DEFAULT 2000,
   "providerName" TEXT NOT NULL DEFAULT 'UNCONFIGURED',
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "whatsapp_global_settings_pkey" PRIMARY KEY ("id")
+);
+
+ALTER TABLE "whatsapp_global_settings"
+  ADD COLUMN IF NOT EXISTS "utilityPricePerMessagePaise" INTEGER NOT NULL DEFAULT 23;
+ALTER TABLE "whatsapp_global_settings"
+  ADD COLUMN IF NOT EXISTS "marketingPricePerMessagePaise" INTEGER NOT NULL DEFAULT 90;
+
+CREATE TABLE IF NOT EXISTS "birthday_automations" (
+  "id" TEXT NOT NULL,
+  "gymId" TEXT NOT NULL,
+  "enabled" BOOLEAN NOT NULL DEFAULT FALSE,
+  "sendTime" TEXT NOT NULL DEFAULT '09:00',
+  "templateId" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL,
+  CONSTRAINT "birthday_automations_pkey" PRIMARY KEY ("id")
 );
 
 CREATE TABLE IF NOT EXISTS "whatsapp_templates" (
@@ -106,17 +130,21 @@ CREATE TABLE IF NOT EXISTS "whatsapp_messages" (
   "status" "WhatsAppMessageStatus" NOT NULL DEFAULT 'PENDING',
   "sentAt" TIMESTAMP(3),
   "deliveredAt" TIMESTAMP(3),
+  "providerStatusAt" TIMESTAMP(3),
   "failureReason" TEXT,
   "failureCode" TEXT,
   "providerMessageId" TEXT,
   "isFree" BOOLEAN NOT NULL DEFAULT FALSE,
   "chargePaise" INTEGER NOT NULL DEFAULT 0,
+  "refundedPaise" INTEGER NOT NULL DEFAULT 0,
   "balanceBefore" INTEGER NOT NULL,
   "balanceAfter" INTEGER NOT NULL,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "whatsapp_messages_pkey" PRIMARY KEY ("id")
 );
+ALTER TABLE "whatsapp_messages" ADD COLUMN IF NOT EXISTS "providerStatusAt" TIMESTAMP(3);
+ALTER TABLE "whatsapp_messages" ADD COLUMN IF NOT EXISTS "refundedPaise" INTEGER NOT NULL DEFAULT 0;
 
 CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_templates_externalTemplateKey_key"
   ON "whatsapp_templates"("externalTemplateKey");
@@ -124,6 +152,17 @@ CREATE INDEX IF NOT EXISTS "whatsapp_templates_isVisible_category_idx"
   ON "whatsapp_templates"("isVisible", "category");
 CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_wallets_gymId_key"
   ON "whatsapp_wallets"("gymId");
+CREATE INDEX IF NOT EXISTS "members_gym_birthday_month_day_idx"
+  ON "members"(
+    "gymId",
+    (EXTRACT(MONTH FROM "dateOfBirth")),
+    (EXTRACT(DAY FROM "dateOfBirth"))
+  )
+  WHERE "isDeleted" = FALSE AND "dateOfBirth" IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "birthday_automations_gymId_key"
+  ON "birthday_automations"("gymId");
+CREATE INDEX IF NOT EXISTS "birthday_automations_enabled_sendTime_idx"
+  ON "birthday_automations"("enabled", "sendTime");
 CREATE INDEX IF NOT EXISTS "whatsapp_wallets_balancePaise_idx"
   ON "whatsapp_wallets"("balancePaise");
 CREATE INDEX IF NOT EXISTS "whatsapp_wallet_ledger_walletId_createdAt_idx"
@@ -140,6 +179,32 @@ CREATE INDEX IF NOT EXISTS "whatsapp_messages_memberIdSnapshot_createdAt_idx"
   ON "whatsapp_messages"("memberIdSnapshot", "createdAt");
 CREATE INDEX IF NOT EXISTS "whatsapp_messages_status_createdAt_idx"
   ON "whatsapp_messages"("status", "createdAt");
+CREATE INDEX IF NOT EXISTS "whatsapp_messages_providerMessageId_idx"
+  ON "whatsapp_messages"("providerMessageId");
+
+CREATE TABLE IF NOT EXISTS "whatsapp_provider_webhook_config" (
+  "id" TEXT NOT NULL DEFAULT 'omni',
+  "endpointId" TEXT NOT NULL,
+  "encryptedSecret" TEXT NOT NULL,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL,
+  CONSTRAINT "whatsapp_provider_webhook_config_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_provider_webhook_config_endpointId_key"
+  ON "whatsapp_provider_webhook_config"("endpointId");
+
+CREATE TABLE IF NOT EXISTS "whatsapp_provider_webhook_events" (
+  "id" TEXT NOT NULL,
+  "eventId" TEXT NOT NULL,
+  "eventType" TEXT NOT NULL,
+  "occurredAt" TIMESTAMP(3) NOT NULL,
+  "processedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "whatsapp_provider_webhook_events_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_provider_webhook_events_eventId_key"
+  ON "whatsapp_provider_webhook_events"("eventId");
+CREATE INDEX IF NOT EXISTS "whatsapp_provider_webhook_events_occurredAt_idx"
+  ON "whatsapp_provider_webhook_events"("occurredAt");
 
 DO $$ BEGIN
   ALTER TABLE "whatsapp_wallets" ADD CONSTRAINT "whatsapp_wallets_gymId_fkey"
@@ -173,6 +238,16 @@ EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 DO $$ BEGIN
   ALTER TABLE "whatsapp_messages" ADD CONSTRAINT "whatsapp_messages_templateId_fkey"
+    FOREIGN KEY ("templateId") REFERENCES "whatsapp_templates"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$ BEGIN
+  ALTER TABLE "birthday_automations" ADD CONSTRAINT "birthday_automations_gymId_fkey"
+    FOREIGN KEY ("gymId") REFERENCES "gyms"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$ BEGIN
+  ALTER TABLE "birthday_automations" ADD CONSTRAINT "birthday_automations_templateId_fkey"
     FOREIGN KEY ("templateId") REFERENCES "whatsapp_templates"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;

@@ -1,10 +1,29 @@
 import { Router } from "express";
 import { catchAsync } from "../../../shared/utils/util_functions";
+import { birthdayController } from "../../controller/birthday.controller";
 import { whatsAppController } from "../../controller/whatsapp.controller";
 import { authMiddleware } from "../../middleware/auth.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
 
 const router = Router();
+router.get(
+	"/:gymId/birthdays",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(birthdayController.getMonth),
+);
+router.get(
+	"/:gymId/birthdays/automation",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(birthdayController.getAutomation),
+);
+router.patch(
+	"/:gymId/birthdays/automation",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(birthdayController.saveAutomation),
+);
 router.get(
 	"/:gymId/whatsapp",
 	authMiddleware,

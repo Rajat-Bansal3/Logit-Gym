@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "../../generated/client";
 import {
 	WhatsAppMessageStatus,
@@ -9,9 +9,11 @@ import { AppError } from "../../shared/errors/app-errors";
 import { fcmService } from "../../shared/services/fcm.service";
 import { appLogger } from "../../shared/utils/logger";
 import { client } from "../../shared/utils/prisma";
+import { type OmniWebhookEvent, omniWhatsAppService } from "./omni-whatsapp.service";
 
-const FREE_UTILITY_LIMIT = 100;
 const DEFAULT_LOW_BALANCE_THRESHOLD_PAISE = 2000;
+const DEFAULT_UTILITY_PRICE_PAISE = 23;
+const DEFAULT_MARKETING_PRICE_PAISE = 90;
 const WHATSAPP_MEMBER_PAGE_SIZE = 100;
 const WHATSAPP_BULK_SEND_LIMIT = 100;
 
@@ -21,27 +23,10 @@ export type WhatsAppProviderRequest = {
 	language: string;
 	parameters: string[];
 	idempotencyKey: string;
+	internalMessageId: string;
 };
 
-export interface WhatsAppProvider {
-	readonly name: string;
-	readonly configured: boolean;
-	sendTemplate(input: WhatsAppProviderRequest): Promise<{ messageId: string }>;
-}
-
-class UnconfiguredWhatsAppProvider implements WhatsAppProvider {
-	readonly name = "UNCONFIGURED";
-	readonly configured = false;
-
-	async sendTemplate(): Promise<never> {
-		throw new AppError(
-			"WhatsApp sending is not set up yet. No message or charge was made. Please contact Synapse support.",
-			503,
-		);
-	}
-}
-
-const provider: WhatsAppProvider = new UnconfiguredWhatsAppProvider();
+const provider = omniWhatsAppService;
 
 const messageInclude = {
 	template: { select: { name: true } },
@@ -84,6 +69,11 @@ function normalizeMemberIds(memberIds: string[]): string[] {
 	return [...new Set(memberIds.map((id) => id.trim()).filter(Boolean))];
 }
 
+function omniIdempotencyKey(gymId: string, idempotencyKey: string): string {
+	const digest = createHash("sha256").update(`${gymId}:${idempotencyKey}`).digest("hex");
+	return `synapse-${digest}`;
+}
+
 function normalizeIndianPhone(phone: string | null): string {
 	const digits = (phone ?? "").replace(/\D/g, "");
 	if (digits.length === 10) {
@@ -103,11 +93,10 @@ function normalizeIndianPhone(phone: string | null): string {
 
 function friendlyProviderFailure(error: unknown): { message: string; code: string } {
 	if (error instanceof AppError) {
-		return { message: error.message, code: "PROVIDER_NOT_CONFIGURED" };
+		return { message: error.message, code: error.errorCode ?? "PROVIDER_SEND_FAILED" };
 	}
 	return {
-		message:
-			"We couldn't send this WhatsApp message. Please check the number and try again later. Your balance and free messages were not used.",
+		message: "We couldn't send this WhatsApp message. Please check the number and try again later.",
 		code: "PROVIDER_SEND_FAILED",
 	};
 }
@@ -126,7 +115,9 @@ function serializeMessage<
 		isFree: boolean;
 		balanceBefore: number;
 		balanceAfter: number;
+		refundedPaise: number;
 		failureReason: string | null;
+		failureCode: string | null;
 		template?: { name: string } | null;
 	},
 >(message: T) {
@@ -144,11 +135,214 @@ function serializeMessage<
 		freeUtilityApplied: message.isFree,
 		balanceBeforePaise: message.balanceBefore,
 		balanceAfterPaise: message.balanceAfter,
+		refundedPaise: message.refundedPaise,
 		failureMessage: message.failureReason,
+		failureCode: message.failureCode,
 	};
 }
 
 export class WhatsAppService {
+	get providerConfigured(): boolean {
+		return provider.configured;
+	}
+
+	async ensureOmniWebhook(): Promise<void> {
+		await provider.ensureWebhook();
+	}
+
+	async pruneOldOmniWebhookEvents(): Promise<void> {
+		const retentionDate = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+		await client.whatsAppProviderWebhookEvent.deleteMany({
+			where: { processedAt: { lt: retentionDate } },
+		});
+	}
+
+	verifyOmniWebhook(payload: Buffer, headers: Record<string, string>): OmniWebhookEvent {
+		return provider.verifyWebhook(payload, headers);
+	}
+
+	async handleOmniWebhook(event: OmniWebhookEvent): Promise<void> {
+		const statusByEvent = {
+			"message.sent": WhatsAppMessageStatus.SENT,
+			"message.delivered": WhatsAppMessageStatus.DELIVERED,
+			"message.read": WhatsAppMessageStatus.READ,
+			"message.failed": WhatsAppMessageStatus.FAILED,
+			"message.unknown": WhatsAppMessageStatus.UNKNOWN,
+			"message.cancelled": WhatsAppMessageStatus.CANCELLED,
+		} as const;
+		const nextStatus = statusByEvent[event.type as keyof typeof statusByEvent];
+		if (!nextStatus) {
+			return;
+		}
+
+		if (!event.id || !event.timestamp || Number.isNaN(Date.parse(event.timestamp))) {
+			throw new AppError("Omni webhook event is missing its id or timestamp.", 400, {
+				code: "INVALID_OMNI_WEBHOOK",
+			});
+		}
+		const data =
+			event.data && typeof event.data === "object" ? (event.data as Record<string, unknown>) : {};
+		const message =
+			data.message && typeof data.message === "object"
+				? (data.message as Record<string, unknown>)
+				: {};
+		const providerMessageId = typeof message.id === "string" ? message.id : undefined;
+		const metadata =
+			message.metadata && typeof message.metadata === "object"
+				? (message.metadata as Record<string, unknown>)
+				: {};
+		const internalMessageId =
+			typeof metadata.synapse_message_id === "string" ? metadata.synapse_message_id : undefined;
+		if (!providerMessageId && !internalMessageId) {
+			throw new AppError("Omni webhook message is missing its message id.", 400, {
+				code: "INVALID_OMNI_WEBHOOK",
+			});
+		}
+
+		const occurredAt = new Date(event.timestamp);
+		try {
+			await client.$transaction(async (tx) => {
+				const existingEvent = await tx.whatsAppProviderWebhookEvent.findUnique({
+					where: { eventId: event.id },
+					select: { id: true },
+				});
+				if (existingEvent) {
+					return;
+				}
+
+				const localMessage = await tx.whatsAppMessage.findFirst({
+					where: {
+						OR: [
+							...(providerMessageId ? [{ providerMessageId }] : []),
+							...(internalMessageId ? [{ id: internalMessageId }] : []),
+						],
+					},
+				});
+				if (!localMessage) {
+					throw new AppError(
+						"Omni webhook arrived before its local message could be matched.",
+						503,
+						{ code: "OMNI_MESSAGE_NOT_FOUND" },
+					);
+				}
+
+				await tx.whatsAppProviderWebhookEvent.create({
+					data: {
+						eventId: event.id,
+						eventType: event.type,
+						occurredAt,
+					},
+				});
+				if (
+					localMessage.providerStatusAt &&
+					localMessage.providerStatusAt.getTime() >= occurredAt.getTime()
+				) {
+					return;
+				}
+
+				const failure =
+					message.failure && typeof message.failure === "object"
+						? (message.failure as Record<string, unknown>)
+						: {};
+				const failureCode =
+					typeof failure.code === "string"
+						? failure.code
+						: typeof failure.reason === "string"
+							? failure.reason
+							: event.type === "message.cancelled"
+								? "CANCELLED"
+								: event.type === "message.unknown"
+									? "DELIVERY_UNKNOWN"
+									: null;
+				const failureReason =
+					typeof failure.message === "string"
+						? failure.message
+						: typeof failure.reason === "string"
+							? failure.reason
+							: event.type === "message.unknown"
+								? "Delivery could not be confirmed. This message remains charged and will not be resent automatically."
+								: event.type === "message.cancelled"
+									? "Message cancelled before delivery."
+									: typeof failureCode === "string"
+										? failureCode
+										: null;
+				const refundPaise =
+					(nextStatus === WhatsAppMessageStatus.FAILED ||
+						nextStatus === WhatsAppMessageStatus.CANCELLED) &&
+					localMessage.chargePaise > localMessage.refundedPaise
+						? localMessage.chargePaise - localMessage.refundedPaise
+						: 0;
+				const shouldRefund = refundPaise > 0;
+				let balanceAfter = localMessage.balanceAfter;
+
+				if (shouldRefund) {
+					const rows = await tx.$queryRaw<{ balancePaise: number }[]>`
+						SELECT "balancePaise" FROM "whatsapp_wallets"
+						WHERE "id" = ${localMessage.walletId}
+						FOR UPDATE
+					`;
+					const wallet = rows[0];
+					if (!wallet) {
+						throw new AppError("WhatsApp wallet could not be found.", 404);
+					}
+					const balanceBefore = wallet.balancePaise;
+					balanceAfter = balanceBefore + refundPaise;
+					await tx.whatsAppWallet.update({
+						where: { id: localMessage.walletId },
+						data: { balancePaise: { increment: refundPaise } },
+					});
+					await tx.whatsAppWalletLedger.create({
+						data: {
+							walletId: localMessage.walletId,
+							kind: WhatsAppWalletTransactionKind.MESSAGE_REFUND,
+							amountPaise: refundPaise,
+							balanceBefore,
+							balanceAfter,
+							reference: localMessage.id,
+							note: `Omni reported ${event.type}; message charge returned`,
+						},
+					});
+				}
+
+				await tx.whatsAppMessage.update({
+					where: { id: localMessage.id },
+					data: {
+						status: nextStatus,
+						providerMessageId: providerMessageId ?? localMessage.providerMessageId,
+						providerStatusAt: occurredAt,
+						...((nextStatus === WhatsAppMessageStatus.SENT ||
+							nextStatus === WhatsAppMessageStatus.DELIVERED ||
+							nextStatus === WhatsAppMessageStatus.READ) && {
+							failureReason: null,
+							failureCode: null,
+						}),
+						...(nextStatus === WhatsAppMessageStatus.SENT && { sentAt: occurredAt }),
+						...((nextStatus === WhatsAppMessageStatus.DELIVERED ||
+							nextStatus === WhatsAppMessageStatus.READ) && {
+							deliveredAt: occurredAt,
+							sentAt: localMessage.sentAt ?? occurredAt,
+						}),
+						...((nextStatus === WhatsAppMessageStatus.FAILED ||
+							nextStatus === WhatsAppMessageStatus.CANCELLED ||
+							nextStatus === WhatsAppMessageStatus.UNKNOWN) && {
+							failureReason,
+							failureCode,
+						}),
+						...(shouldRefund && {
+							refundedPaise: { increment: refundPaise },
+							balanceAfter,
+						}),
+					},
+				});
+			});
+		} catch (error) {
+			if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+				return;
+			}
+			throw error;
+		}
+	}
+
 	async getAdminData() {
 		const settings = await client.whatsAppGlobalSettings.upsert({
 			where: { id: "global" },
@@ -185,11 +379,26 @@ export class WhatsAppService {
 		return { settings, templates, wallets };
 	}
 
-	async setAdminSettings(pricePerMessagePaise: number | null, lowBalanceThresholdPaise: number) {
+	async setAdminSettings(
+		utilityPricePerMessagePaise: number,
+		marketingPricePerMessagePaise: number,
+		lowBalanceThresholdPaise: number,
+	) {
 		return client.whatsAppGlobalSettings.upsert({
 			where: { id: "global" },
-			create: { id: "global", pricePerMessagePaise, lowBalanceThresholdPaise },
-			update: { pricePerMessagePaise, lowBalanceThresholdPaise },
+			create: {
+				id: "global",
+				utilityPricePerMessagePaise,
+				marketingPricePerMessagePaise,
+				lowBalanceThresholdPaise,
+				pricePerMessagePaise: marketingPricePerMessagePaise,
+			},
+			update: {
+				utilityPricePerMessagePaise,
+				marketingPricePerMessagePaise,
+				lowBalanceThresholdPaise,
+				pricePerMessagePaise: marketingPricePerMessagePaise,
+			},
 		});
 	}
 
@@ -326,12 +535,11 @@ export class WhatsAppService {
 		return {
 			enabled: wallet.enabled,
 			balancePaise: wallet.balancePaise,
-			freeUtilityMessagesUsed: wallet.utilityFreeUsed,
-			freeUtilityMessagesRemaining: Math.max(
-				0,
-				FREE_UTILITY_LIMIT - wallet.utilityFreeUsed - wallet.utilityFreeReserved,
-			),
-			pricePerMessagePaise: settings.pricePerMessagePaise,
+			freeUtilityMessagesUsed: 0,
+			freeUtilityMessagesRemaining: 0,
+			pricePerMessagePaise: settings.marketingPricePerMessagePaise,
+			utilityPricePerMessagePaise: settings.utilityPricePerMessagePaise,
+			marketingPricePerMessagePaise: settings.marketingPricePerMessagePaise,
 			lowBalanceThresholdPaise: settings.lowBalanceThresholdPaise,
 			providerConfigured: provider.configured,
 			templates: templates.map((template) => ({
@@ -496,27 +704,27 @@ export class WhatsAppService {
 				}
 			})
 			.map((member) => member.id);
-		const freeMessages = isUtility
-			? Math.min(
-					memberIds.length,
-					Math.max(0, FREE_UTILITY_LIMIT - wallet.utilityFreeUsed - wallet.utilityFreeReserved),
-				)
-			: 0;
-		const paidMessages = memberIds.length - freeMessages;
-		const pricePerMessagePaise = settings?.pricePerMessagePaise ?? null;
-		const estimatedCostPaise =
-			paidMessages === 0
-				? 0
-				: pricePerMessagePaise === null || pricePerMessagePaise <= 0
-					? null
-					: paidMessages * pricePerMessagePaise;
-		const maximumAffordableRecipients =
-			pricePerMessagePaise === null || pricePerMessagePaise <= 0
-				? freeMessages
-				: Math.min(
-						memberIds.length,
-						freeMessages + Math.floor(wallet.balancePaise / pricePerMessagePaise),
-					);
+		const freeMessages = 0;
+		const paidMessages = memberIds.length;
+		const pricePerMessagePaise = isUtility
+			? (settings?.utilityPricePerMessagePaise ?? DEFAULT_UTILITY_PRICE_PAISE)
+			: (settings?.marketingPricePerMessagePaise ?? DEFAULT_MARKETING_PRICE_PAISE);
+		const estimatedCostPaise = paidMessages * pricePerMessagePaise;
+		const maximumAffordableRecipients = Math.min(
+			memberIds.length,
+			Math.floor(wallet.balancePaise / pricePerMessagePaise),
+		);
+		const overBudgetRecipients = Math.max(0, memberIds.length - maximumAffordableRecipients);
+		if (overBudgetRecipients > 0) {
+			try {
+				await this.notifyLowBalance(gymId, ownerId, wallet.id, wallet.balancePaise);
+			} catch (error) {
+				appLogger.error("WhatsApp low-balance notification failed", {
+					gymId,
+					error,
+				});
+			}
+		}
 		return {
 			templateName: template.name,
 			category: template.category,
@@ -527,7 +735,7 @@ export class WhatsAppService {
 			estimatedCostPaise,
 			walletBalancePaise: wallet.balancePaise,
 			maximumAffordableRecipients,
-			overBudgetRecipients: Math.max(0, memberIds.length - maximumAffordableRecipients),
+			overBudgetRecipients,
 			consentRequiredMemberIds,
 			optedOutMemberIds,
 			invalidPhoneMemberIds,
@@ -614,15 +822,23 @@ export class WhatsAppService {
 		let stoppedReason: string | null = null;
 		for (const memberId of memberIds) {
 			try {
-				messages.push(
-					await this.sendMessage(
-						gymId,
-						ownerId,
-						memberId,
-						templateId,
-						`${idempotencyKey}:${memberId}`,
-					),
+				const message = await this.sendMessage(
+					gymId,
+					ownerId,
+					memberId,
+					templateId,
+					`${idempotencyKey}:${memberId}`,
 				);
+				messages.push(message);
+				if (
+					message.failureCode === "OMNI_RATE_LIMITED" ||
+					message.status === WhatsAppMessageStatus.UNKNOWN
+				) {
+					stoppedReason =
+						message.failureMessage ??
+						"Sending paused because the provider could not confirm the next message.";
+					break;
+				}
 			} catch (error) {
 				if (!(error instanceof AppError)) {
 					throw error;
@@ -635,8 +851,11 @@ export class WhatsAppService {
 			messages,
 			requestedCount: memberIds.length,
 			attemptedCount: messages.length,
-			failedCount: messages.filter((message) => message.status === WhatsAppMessageStatus.FAILED)
-				.length,
+			failedCount: messages.filter(
+				(message) =>
+					message.status === WhatsAppMessageStatus.FAILED ||
+					message.status === WhatsAppMessageStatus.CANCELLED,
+			).length,
 			notAttemptedCount: memberIds.length - messages.length,
 			stoppedReason,
 		};
@@ -665,6 +884,8 @@ export class WhatsAppService {
 					id: true,
 					name: true,
 					phone: true,
+					membershipCode: true,
+					dateOfBirth: true,
 					currentMembership: { select: { endDate: true } },
 					whatsappConsent: true,
 				},
@@ -703,8 +924,10 @@ export class WhatsAppService {
 			);
 		}
 		const phone = normalizeIndianPhone(member.phone);
-		const useFree = template.category === WhatsAppTemplateCategory.UTILITY;
-		const price = settings?.pricePerMessagePaise ?? null;
+		const price =
+			template.category === WhatsAppTemplateCategory.UTILITY
+				? (settings?.utilityPricePerMessagePaise ?? DEFAULT_UTILITY_PRICE_PAISE)
+				: (settings?.marketingPricePerMessagePaise ?? DEFAULT_MARKETING_PRICE_PAISE);
 		if (!provider.configured) {
 			const failed = await client.whatsAppMessage.create({
 				data: {
@@ -730,77 +953,45 @@ export class WhatsAppService {
 			});
 			return serializeMessage(failed);
 		}
-		if (price !== null && price <= 0) {
+		if (price <= 0) {
 			throw new AppError("Paid WhatsApp messaging is not available yet. No message was sent.", 409);
 		}
 		const messageId = randomUUID();
-		let reservation: { free: boolean; before: number; after: number; chargePaise: number };
+		let reservation: { before: number; after: number; chargePaise: number };
 		try {
 			reservation = await client.$transaction(async (tx) => {
-				let before = wallet.balancePaise;
-				let after = wallet.balancePaise;
-				let free = false;
-				let chargePaise = 0;
-				if (useFree) {
-					const rows = await tx.$queryRaw<{ balancePaise: number }[]>`
-						UPDATE "whatsapp_wallets"
-						SET "utilityFreeReserved" = "utilityFreeReserved" + 1,
-						    "updatedAt" = CURRENT_TIMESTAMP
-						WHERE "id" = ${wallet.id}
-						  AND "utilityFreeUsed" + "utilityFreeReserved" < ${FREE_UTILITY_LIMIT}
-						RETURNING "balancePaise"
-					`;
-					if (rows.length > 0 && rows[0]) {
-						before = rows[0].balancePaise;
-						after = before;
-						free = true;
-					}
-				}
-				if (!free) {
-					if (price === null) {
-						throw new AppError(
-							useFree
-								? "Your 100 free utility messages are used. Paid messaging is not available yet."
-								: "Paid WhatsApp messaging is not available yet. No message was sent.",
-							409,
-						);
-					}
-					chargePaise = price;
-					const rows = await tx.$queryRaw<{ balancePaise: number }[]>`
+				const rows = await tx.$queryRaw<{ balancePaise: number }[]>`
 						SELECT "balancePaise" FROM "whatsapp_wallets"
 						WHERE "id" = ${wallet.id}
 						FOR UPDATE
 					`;
-					const current = rows[0];
-					if (!current) {
-						throw new AppError("Your WhatsApp wallet could not be found.", 404);
-					}
-					if (current.balancePaise < chargePaise) {
-						throw new AppError(
-							"Your WhatsApp balance is too low. Contact Synapse to top up and try again.",
-							402,
-						);
-					}
-					before = current.balancePaise;
-					after = before - chargePaise;
-					await tx.whatsAppWallet.update({
-						where: { id: wallet.id },
-						data: { balancePaise: after },
-					});
+				const current = rows[0];
+				if (!current) {
+					throw new AppError("Your WhatsApp wallet could not be found.", 404);
 				}
-				if (chargePaise > 0) {
-					await tx.whatsAppWalletLedger.create({
-						data: {
-							walletId: wallet.id,
-							kind: WhatsAppWalletTransactionKind.MESSAGE_CHARGE,
-							amountPaise: -chargePaise,
-							balanceBefore: before,
-							balanceAfter: after,
-							reference: messageId,
-							note: `WhatsApp ${template.category.toLowerCase()} message`,
-						},
-					});
+				if (current.balancePaise < price) {
+					throw new AppError(
+						"Your WhatsApp balance is too low. Contact Synapse to top up and try again.",
+						402,
+					);
 				}
+				const before = current.balancePaise;
+				const after = before - price;
+				await tx.whatsAppWallet.update({
+					where: { id: wallet.id },
+					data: { balancePaise: after },
+				});
+				await tx.whatsAppWalletLedger.create({
+					data: {
+						walletId: wallet.id,
+						kind: WhatsAppWalletTransactionKind.MESSAGE_CHARGE,
+						amountPaise: -price,
+						balanceBefore: before,
+						balanceAfter: after,
+						reference: messageId,
+						note: `WhatsApp ${template.category.toLowerCase()} message`,
+					},
+				});
 				await tx.whatsAppMessage.create({
 					data: {
 						id: messageId,
@@ -816,13 +1007,13 @@ export class WhatsAppService {
 						category: template.category,
 						provider: provider.name,
 						status: WhatsAppMessageStatus.PENDING,
-						isFree: free,
-						chargePaise,
+						isFree: false,
+						chargePaise: price,
 						balanceBefore: before,
 						balanceAfter: after,
 					},
 				});
-				return { free, before, after, chargePaise };
+				return { before, after, chargePaise: price };
 			});
 		} catch (error) {
 			if (error instanceof AppError) {
@@ -852,6 +1043,20 @@ export class WhatsAppService {
 			member_name: member.name,
 			gym_name: gym.name,
 			expiry_date: member.currentMembership?.endDate?.toLocaleDateString("en-IN") ?? "",
+			membership_code: String(member.membershipCode),
+			member_code: String(member.membershipCode),
+			birthday_date:
+				member.dateOfBirth?.toLocaleDateString("en-IN", {
+					day: "numeric",
+					month: "long",
+					timeZone: "Asia/Kolkata",
+				}) ?? "",
+			birth_date:
+				member.dateOfBirth?.toLocaleDateString("en-IN", {
+					day: "numeric",
+					month: "long",
+					timeZone: "Asia/Kolkata",
+				}) ?? "",
 		};
 		let providerResult: { messageId: string };
 		try {
@@ -860,24 +1065,52 @@ export class WhatsAppService {
 				templateKey: template.externalTemplateKey,
 				language: template.language,
 				parameters: variableNames.map((name) => values[name] ?? ""),
-				idempotencyKey: messageId,
+				idempotencyKey: omniIdempotencyKey(gymId, idempotencyKey),
+				internalMessageId: messageId,
 			});
 		} catch (error) {
 			const failure = friendlyProviderFailure(error);
+			const outcomeUnknown =
+				error instanceof AppError && error.errorCode === "OMNI_OUTCOME_UNKNOWN";
+			if (outcomeUnknown) {
+				appLogger.warn("Omni WhatsApp message outcome is unknown", {
+					gymId,
+					messageId,
+					code: failure.code,
+				});
+				const unknown = await client.whatsAppMessage.update({
+					where: { id: messageId },
+					data: {
+						status: WhatsAppMessageStatus.UNKNOWN,
+						failureReason: failure.message,
+						failureCode: failure.code,
+					},
+					include: messageInclude,
+				});
+				if (
+					reservation.after <=
+					(settings?.lowBalanceThresholdPaise ?? DEFAULT_LOW_BALANCE_THRESHOLD_PAISE)
+				) {
+					try {
+						await this.notifyLowBalance(gymId, ownerId, wallet.id, reservation.after);
+					} catch (notificationError) {
+						appLogger.error("WhatsApp low-balance notification failed", {
+							gymId,
+							error: notificationError,
+						});
+					}
+				}
+				return serializeMessage(unknown);
+			}
 			let balanceAfterFailure = reservation.after;
 			appLogger.error("WhatsApp message provider failed", {
 				gymId,
 				messageId,
 				code: failure.code,
-				error,
+				requestId: error instanceof AppError ? error.requestId : undefined,
 			});
 			await client.$transaction(async (tx) => {
-				if (reservation.free) {
-					await tx.whatsAppWallet.update({
-						where: { id: wallet.id },
-						data: { utilityFreeReserved: { decrement: 1 } },
-					});
-				} else if (reservation.chargePaise > 0) {
+				if (reservation.chargePaise > 0) {
 					const rows = await tx.$queryRaw<{ balancePaise: number }[]>`
 						SELECT "balancePaise" FROM "whatsapp_wallets"
 						WHERE "id" = ${wallet.id}
@@ -913,7 +1146,7 @@ export class WhatsAppService {
 						failureReason: failure.message,
 						failureCode: failure.code,
 						isFree: false,
-						chargePaise: 0,
+						refundedPaise: reservation.chargePaise,
 						balanceAfter: balanceAfterFailure,
 					},
 				});
@@ -926,21 +1159,17 @@ export class WhatsAppService {
 			);
 		}
 		const completed = await client.$transaction(async (tx) => {
-			if (reservation.free) {
-				await tx.whatsAppWallet.update({
-					where: { id: wallet.id },
-					data: {
-						utilityFreeReserved: { decrement: 1 },
-						utilityFreeUsed: { increment: 1 },
-					},
-				});
-			}
+			const current = await tx.whatsAppMessage.findUniqueOrThrow({
+				where: { id: messageId },
+				select: { providerStatusAt: true },
+			});
 			return tx.whatsAppMessage.update({
 				where: { id: messageId },
 				data: {
-					status: WhatsAppMessageStatus.SENT,
-					sentAt: new Date(),
 					providerMessageId: providerResult.messageId,
+					...(!current.providerStatusAt && {
+						status: WhatsAppMessageStatus.QUEUED,
+					}),
 				},
 				include: messageInclude,
 			});
@@ -961,12 +1190,7 @@ export class WhatsAppService {
 		return serializeMessage(completed);
 	}
 
-	private async notifyLowBalance(
-		gymId: string,
-		ownerId: string,
-		walletId: string,
-		balancePaise: number,
-	) {
+	async notifyLowBalance(gymId: string, ownerId: string, walletId: string, balancePaise: number) {
 		const claimed = await client.whatsAppWallet.updateMany({
 			where: { id: walletId, lowBalanceAlertSent: false },
 			data: { lowBalanceAlertSent: true },

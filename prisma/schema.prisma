@@ -64,6 +64,7 @@ model Gym {
   sales                  Sale[]
   whatsappWallet        WhatsAppWallet?
   whatsappMessages      WhatsAppMessage[]
+  birthdayAutomation   BirthdayAutomation?
 
   @@unique([isDeleted, ownerId])
   @@map("gyms")
@@ -642,7 +643,12 @@ enum WhatsAppTemplateCategory {
 
 enum WhatsAppMessageStatus {
   PENDING
+  QUEUED
   SENT
+  DELIVERED
+  READ
+  UNKNOWN
+  CANCELLED
   FAILED
 }
 
@@ -662,6 +668,8 @@ enum OwnerReferralStatus {
 model WhatsAppGlobalSettings {
   id                       String   @id @default("global")
   pricePerMessagePaise     Int?
+  utilityPricePerMessagePaise   Int      @default(23)
+  marketingPricePerMessagePaise Int      @default(90)
   lowBalanceThresholdPaise Int      @default(2000)
   providerName             String   @default("UNCONFIGURED")
   createdAt                DateTime @default(now())
@@ -683,6 +691,7 @@ model WhatsAppTemplate {
   createdAt           DateTime                  @default(now())
   updatedAt           DateTime                  @updatedAt
   messages            WhatsAppMessage[]
+  birthdayAutomations BirthdayAutomation[]
 
   @@index([isVisible, category])
   @@map("whatsapp_templates")
@@ -704,6 +713,21 @@ model WhatsAppWallet {
 
   @@index([balancePaise])
   @@map("whatsapp_wallets")
+}
+
+model BirthdayAutomation {
+  id         String            @id @default(cuid())
+  gymId      String            @unique
+  enabled    Boolean           @default(false)
+  sendTime   String            @default("09:00")
+  templateId String?
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+  gym        Gym               @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  template   WhatsAppTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@index([enabled, sendTime])
+  @@map("birthday_automations")
 }
 
 model WhatsAppWalletLedger {
@@ -782,11 +806,13 @@ model WhatsAppMessage {
   status                WhatsAppMessageStatus     @default(PENDING)
   sentAt                DateTime?
   deliveredAt           DateTime?
+  providerStatusAt      DateTime?
   failureReason         String?
   failureCode           String?
   providerMessageId     String?
   isFree                Boolean                   @default(false)
   chargePaise           Int                       @default(0)
+  refundedPaise         Int                       @default(0)
   balanceBefore         Int
   balanceAfter          Int
   createdAt             DateTime                  @default(now())
@@ -800,5 +826,27 @@ model WhatsAppMessage {
   @@index([gymId, createdAt])
   @@index([memberIdSnapshot, createdAt])
   @@index([status, createdAt])
+  @@index([providerMessageId])
   @@map("whatsapp_messages")
+}
+
+model WhatsAppProviderWebhookConfig {
+  id              String   @id @default("omni")
+  endpointId      String   @unique
+  encryptedSecret String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("whatsapp_provider_webhook_config")
+}
+
+model WhatsAppProviderWebhookEvent {
+  id          String   @id @default(cuid())
+  eventId     String   @unique
+  eventType   String
+  occurredAt  DateTime
+  processedAt DateTime @default(now())
+
+  @@index([occurredAt])
+  @@map("whatsapp_provider_webhook_events")
 }

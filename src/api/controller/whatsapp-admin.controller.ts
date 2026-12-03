@@ -5,7 +5,8 @@ import { WhatsAppService } from "../services/whatsapp.service";
 
 const service = new WhatsAppService();
 const settingsSchema = z.object({
-	pricePerMessagePaise: z.number().int().positive().nullable(),
+	utilityPricePerMessagePaise: z.number().int().positive(),
+	marketingPricePerMessagePaise: z.number().int().positive(),
 	lowBalanceThresholdPaise: z.number().int().nonnegative(),
 });
 const templateSchema = z.object({
@@ -33,7 +34,8 @@ export class WhatsAppAdminController {
 		res.json({
 			success: true,
 			data: await service.setAdminSettings(
-				input.pricePerMessagePaise,
+				input.utilityPricePerMessagePaise,
+				input.marketingPricePerMessagePaise,
 				input.lowBalanceThresholdPaise,
 			),
 		});

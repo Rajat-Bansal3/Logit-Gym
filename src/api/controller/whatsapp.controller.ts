@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Request, Response } from "express";
+import { WebhookVerificationError } from "standardwebhooks";
 import { z } from "zod";
 import { AppError } from "../../shared/errors/app-errors";
 import { WhatsAppService } from "../services/whatsapp.service";
@@ -34,6 +35,31 @@ function ownerContext(req: Request) {
 }
 
 export class WhatsAppController {
+	handleOmniWebhook = async (req: Request, res: Response) => {
+		if (!Buffer.isBuffer(req.body)) {
+			throw new AppError("Omni webhook body must be raw JSON.", 400, {
+				code: "INVALID_OMNI_WEBHOOK",
+			});
+		}
+		const headers = {
+			"webhook-id": req.header("webhook-id") ?? "",
+			"webhook-timestamp": req.header("webhook-timestamp") ?? "",
+			"webhook-signature": req.header("webhook-signature") ?? "",
+		};
+		let event: ReturnType<typeof service.verifyOmniWebhook>;
+		try {
+			event = service.verifyOmniWebhook(req.body, headers);
+		} catch (error) {
+			if (error instanceof WebhookVerificationError) {
+				res.status(401).json({ status: "error", code: "INVALID_OMNI_SIGNATURE" });
+				return;
+			}
+			throw error;
+		}
+		await service.handleOmniWebhook(event);
+		res.status(204).end();
+	};
+
 	getOverview = async (req: Request, res: Response) => {
 		const { gymId, ownerId } = ownerContext(req);
 		res.json({ success: true, data: await service.getOverview(gymId, ownerId) });

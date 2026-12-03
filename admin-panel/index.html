@@ -85,9 +85,10 @@
         <section class="view" id="view-whatsapp">
           <p id="whatsapp-admin-message" class="message" role="status"></p>
           <h2>WhatsApp pricing &amp; wallet</h2>
-          <p class="note">Set the flat price in rupees. WhatsApp delivery stays disabled until a provider is connected. Credit a wallet only after confirming payment.</p>
+          <p class="note">Set the category price in rupees. Utility messages cost ₹0.23 and marketing messages cost ₹0.90 by default. Credit a wallet only after confirming payment.</p>
           <form id="whatsapp-settings-form" class="inline-form">
-            <label>Flat price per paid message (₹)<input name="price" type="number" min="0.01" step="0.01" placeholder="Leave empty to disable paid sends"></label>
+            <label>Utility message (₹)<input name="utilityPrice" type="number" min="0.01" step="0.01" required></label>
+            <label>Marketing message (₹)<input name="marketingPrice" type="number" min="0.01" step="0.01" required></label>
             <label>Low-balance alert threshold (₹)<input name="threshold" type="number" min="0" step="0.01" value="20" required></label>
             <button type="submit">Save pricing</button>
           </form>
@@ -112,7 +113,7 @@
             <label>Payment/reference note<input name="note" maxlength="300" required></label>
             <button type="submit">Credit wallet</button>
           </form>
-          <div class="table-wrap"><table><thead><tr><th>Gym</th><th>Owner</th><th>Enabled</th><th>Balance</th><th>Free utility used</th></tr></thead><tbody id="whatsapp-wallets-table"></tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th>Gym</th><th>Owner</th><th>Enabled</th><th>Balance</th></tr></thead><tbody id="whatsapp-wallets-table"></tbody></table></div>
         </section>
 
         <section class="view" id="view-referrals">
