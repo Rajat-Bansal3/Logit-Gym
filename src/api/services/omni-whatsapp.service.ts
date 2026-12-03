@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import axios, { type AxiosError, type AxiosInstance } from "axios";
 import { Webhook } from "standardwebhooks";
 import { env } from "../../env";
@@ -15,6 +15,7 @@ const WEBHOOK_EVENTS = [
 	"message.failed",
 	"message.unknown",
 	"message.cancelled",
+	"template.status_updated",
 ];
 const MAX_SEND_ATTEMPTS = 3;
 
@@ -33,6 +34,35 @@ export type OmniWebhookEvent = {
 	timestamp: string;
 	data: unknown;
 };
+
+export type OmniWhatsAppTemplate = {
+	id: string;
+	configId: string;
+	name: string;
+	language: string;
+	category: "UTILITY" | "MARKETING" | "AUTHENTICATION";
+	status: "APPROVED" | "PENDING" | "REJECTED" | string;
+	components: Array<Record<string, unknown>>;
+	rejectionReason?: string;
+};
+
+export type OmniTemplateCreateRequest = {
+	name: string;
+	language: string;
+	category: "UTILITY" | "MARKETING" | "AUTHENTICATION";
+	components: Array<Record<string, unknown>>;
+};
+
+type OmniNumber = {
+	id: string;
+	displayPhone: string;
+	isDefault?: boolean;
+	status?: string;
+};
+
+function phoneDigits(value: string): string {
+	return value.replace(/\D/g, "");
+}
 
 function encryptionKey(): Buffer {
 	return createHash("sha256").update(env.JWT_ACCESS_SECRET).digest();
@@ -112,15 +142,15 @@ export class OmniWhatsAppService {
 		try {
 			const response = await this.api().get<{
 				defaultConfigId?: string;
-				numbers?: Array<{ id: string; isDefault?: boolean; status?: string }>;
+				numbers?: OmniNumber[];
 			} | null>("/whatsapp/config");
 			const numbers = response.data?.numbers ?? [];
-			const selected =
-				numbers.find((number) => number.id === response.data?.defaultConfigId) ??
-				numbers.find((number) => number.isDefault);
-			if (!selected || (selected.status && selected.status.toLowerCase() !== "active")) {
+			const expectedPhone = phoneDigits(env.OMNI_WHATSAPP_PHONE);
+			const selected = numbers.find((number) => phoneDigits(number.displayPhone) === expectedPhone);
+			const status = selected?.status?.toLowerCase();
+			if (!selected || (status && !["active", "connected"].includes(status))) {
 				throw new AppError(
-					"Connect and activate a default WhatsApp Business number in Omni before sending messages.",
+					`The configured Omni WhatsApp sender ${env.OMNI_WHATSAPP_PHONE} is not connected and active.`,
 					503,
 					{ code: "WHATSAPP_SENDER_NOT_READY" },
 				);
@@ -137,6 +167,101 @@ export class OmniWhatsAppService {
 				code: "OMNI_CONFIG_UNAVAILABLE",
 				...(providerError.requestId && { requestId: providerError.requestId }),
 			});
+		}
+	}
+
+	async listTemplates(): Promise<OmniWhatsAppTemplate[]> {
+		const configId = await this.getSenderId();
+		try {
+			const response = await this.api().get<OmniWhatsAppTemplate[]>("/whatsapp/templates", {
+				params: { configId, limit: 500 },
+			});
+			if (!Array.isArray(response.data)) {
+				throw new AppError("Omni returned an invalid WhatsApp template list.", 502, {
+					code: "OMNI_INVALID_TEMPLATE_RESPONSE",
+				});
+			}
+			return response.data;
+		} catch (error) {
+			if (error instanceof AppError) {
+				throw error;
+			}
+			throw this.asProviderError(error);
+		}
+	}
+
+	async syncTemplates(): Promise<{
+		synced: number;
+		total: number;
+		configId: string;
+		templates: OmniWhatsAppTemplate[];
+	}> {
+		const configId = await this.getSenderId();
+		try {
+			await this.api().post("/whatsapp/templates/sync", {}, { params: { configId } });
+			const templates = await this.listTemplates();
+			return { synced: templates.length, total: templates.length, configId, templates };
+		} catch (error) {
+			if (error instanceof AppError) {
+				throw error;
+			}
+			throw this.asProviderError(error);
+		}
+	}
+
+	async createTemplate(
+		input: OmniTemplateCreateRequest,
+		idempotencyKey: string = randomUUID(),
+	): Promise<{ id: string; templateId?: string; status?: string; configId: string }> {
+		const configId = await this.getSenderId();
+		try {
+			const response = await this.api().post<{
+				id?: string;
+				templateId?: string;
+				status?: string;
+			}>("/whatsapp/templates/create", input, {
+				params: { configId },
+				headers: { "Idempotency-Key": idempotencyKey },
+			});
+			if (!response.data.id) {
+				throw new AppError("Omni did not return the created template id.", 502, {
+					code: "OMNI_INVALID_TEMPLATE_RESPONSE",
+				});
+			}
+			return {
+				id: response.data.id,
+				configId,
+				...(response.data.templateId && { templateId: response.data.templateId }),
+				...(response.data.status && { status: response.data.status }),
+			};
+		} catch (error) {
+			if (error instanceof AppError) {
+				throw error;
+			}
+			throw this.asProviderError(error);
+		}
+	}
+
+	async updateTemplate(
+		templateId: string,
+		input: Partial<Pick<OmniTemplateCreateRequest, "category" | "components">>,
+	): Promise<void> {
+		try {
+			await this.api().patch(`/whatsapp/templates/${encodeURIComponent(templateId)}`, input, {
+				params: { configId: await this.getSenderId() },
+			});
+		} catch (error) {
+			throw this.asProviderError(error);
+		}
+	}
+
+	async deleteTemplate(templateId: string): Promise<void> {
+		try {
+			await this.api().delete(`/whatsapp/templates/${encodeURIComponent(templateId)}`, {
+				params: { configId: await this.getSenderId() },
+			});
+		} catch (error) {
+			throw this.asProviderError(error);
 		}
 	}
 

@@ -6,6 +6,7 @@ const dashboardMessage = document.querySelector("#dashboard-message");
 const logoutButton = document.querySelector("#logout");
 const referralPageSize = 50;
 let referralPage = 1;
+let whatsappTemplateCache = [];
 
 const money = (value) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value || 0);
 const date = (value) => value ? new Date(value).toLocaleDateString() : "-";
@@ -221,14 +222,38 @@ function formatRupees(paise) {
 }
 
 function renderWhatsAppAdmin(data) {
+  whatsappTemplateCache = data.templates;
   document.querySelector("#whatsapp-settings-form [name=utilityPrice]").value =
     (data.settings.utilityPricePerMessagePaise / 100).toFixed(2);
   document.querySelector("#whatsapp-settings-form [name=marketingPrice]").value =
     (data.settings.marketingPricePerMessagePaise / 100).toFixed(2);
   document.querySelector("#whatsapp-settings-form [name=threshold]").value =
     (data.settings.lowBalanceThresholdPaise / 100).toFixed(2);
+  document.querySelector("#whatsapp-provider-status").textContent = data.providerConfigured
+    ? `Omni connected. Template operations and sends use ${data.providerSenderPhone} from the backend.`
+    : "Omni is not configured on the backend. Add OMNI_API_KEY to the server environment.";
   document.querySelector("#whatsapp-templates-table").innerHTML =
-    data.templates.map((template) => `<tr><td>${escapeHtml(template.name)}<small>${escapeHtml(template.language)}</small></td><td>${escapeHtml(template.category)}</td><td>${escapeHtml(template.externalTemplateKey)}</td><td>${template.providerApproved ? "Approved" : "Not approved"}</td><td>${template.isVisible ? "Visible" : "Hidden"}</td><td><button class="secondary" data-whatsapp-template="${escapeHtml(template.id)}" data-field="isVisible" data-value="${!template.isVisible}">${template.isVisible ? "Hide" : "Show"}</button> <button class="secondary" data-whatsapp-template="${escapeHtml(template.id)}" data-field="providerApproved" data-value="${!template.providerApproved}">${template.providerApproved ? "Mark pending" : "Mark approved"}</button></td></tr>`).join("") || '<tr><td colspan="6">No templates yet.</td></tr>';
+    data.templates.map((template) => {
+      const status = template.providerStatus || (template.providerApproved ? "APPROVED" : "LOCAL_ONLY");
+      const variables = Array.isArray(template.variableNames) ? template.variableNames.join(", ") : "";
+      const visibility = template.providerApproved && template.category !== "AUTHENTICATION"
+        ? `<button class="secondary" data-template-action="visibility" data-whatsapp-template="${escapeHtml(template.id)}" data-value="${!template.isVisible}">${template.isVisible ? "Hide from owners" : "Show to owners"}</button>`
+        : "Available after approval";
+      const edit = template.providerTemplateId
+        ? `<button class="secondary" data-template-action="edit" data-whatsapp-template="${escapeHtml(template.id)}">Edit</button>`
+        : "";
+      const remove = template.providerTemplateId
+        ? `<button class="secondary" data-template-action="delete" data-whatsapp-template="${escapeHtml(template.id)}">Delete</button>`
+        : "";
+      return `<tr>
+        <td>${escapeHtml(template.name)}<small>${escapeHtml(template.language)}</small>${template.providerRejectionReason ? `<small>${escapeHtml(template.providerRejectionReason)}</small>` : ""}</td>
+        <td>${escapeHtml(template.category)}</td>
+        <td>${escapeHtml(status)}${template.providerTemplateId ? "" : "<small>Not linked to Omni</small>"}</td>
+        <td><input aria-label="Variable mapping for ${escapeHtml(template.name)}" data-template-variables="${escapeHtml(template.id)}" value="${escapeHtml(variables)}" placeholder="name,gym_name,expiry_date"><button class="secondary" data-template-action="variables" data-whatsapp-template="${escapeHtml(template.id)}">Save mapping</button></td>
+        <td>${visibility}</td>
+        <td>${edit} ${remove}</td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="6">No templates yet. Create one here or sync from Omni.</td></tr>';
   document.querySelector("#whatsapp-wallets-table").innerHTML =
     data.wallets.map((wallet) => `<tr><td>${escapeHtml(wallet.gym.name)}<small>${escapeHtml(wallet.gym.id)}</small></td><td>${escapeHtml(wallet.gym.owner.username)}</td><td>${wallet.enabled ? "On" : "Off"}</td><td>${formatRupees(wallet.balancePaise)}</td></tr>`).join("") || '<tr><td colspan="4">No WhatsApp wallets yet. They are created when owners open the feature.</td></tr>';
   document.querySelector("#whatsapp-gym-select").innerHTML = data.wallets
@@ -313,32 +338,92 @@ document.querySelector("#whatsapp-settings-form").addEventListener("submit", asy
   }
 });
 
-document.querySelector("#whatsapp-template-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const templateForm = event.currentTarget;
-  const submitButton = templateForm.querySelector('button[type="submit"]');
-  const form = new FormData(templateForm);
-  submitButton.disabled = true;
+const whatsappTemplateForm = document.querySelector("#whatsapp-template-form");
+const whatsappTemplateSubmit = whatsappTemplateForm.querySelector('button[type="submit"]');
+const whatsappTemplateCancelEdit = document.querySelector("#whatsapp-template-cancel-edit");
+
+function resetWhatsAppTemplateEditor() {
+  whatsappTemplateForm.reset();
+  whatsappTemplateForm.elements.templateId.value = "";
+  whatsappTemplateForm.elements.name.disabled = false;
+  whatsappTemplateForm.elements.language.disabled = false;
+  whatsappTemplateSubmit.textContent = "Create template in Omni";
+  whatsappTemplateCancelEdit.classList.add("hidden");
+}
+
+document.querySelector("#whatsapp-template-sync").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  document.querySelector("#whatsapp-admin-message").textContent = "Syncing template status from Omni…";
   try {
-    await api("/whatsapp/templates", {
-      method: "POST",
-      body: JSON.stringify({
-        externalTemplateKey: form.get("key"),
+    const response = await api("/whatsapp/templates/sync", { method: "POST", body: "{}" });
+    await loadWhatsAppAdmin();
+    document.querySelector("#whatsapp-admin-message").textContent =
+      `Synced ${response.data.synced} template(s) from Omni for ${response.data.configId}.`;
+  } catch (error) {
+    document.querySelector("#whatsapp-admin-message").textContent = describeError(error);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+whatsappTemplateCancelEdit.addEventListener("click", resetWhatsAppTemplateEditor);
+
+whatsappTemplateForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = new FormData(whatsappTemplateForm);
+  const templateId = String(form.get("templateId") || "");
+  whatsappTemplateSubmit.disabled = true;
+  document.querySelector("#whatsapp-admin-message").textContent = "";
+  try {
+    const components = JSON.parse(String(form.get("components") || "[]"));
+    if (!Array.isArray(components) || components.length === 0) {
+      throw new Error("Components JSON must be a non-empty array.");
+    }
+    const payload = {
+      category: form.get("category"),
+      components,
+      previewText: String(form.get("preview") || ""),
+      variableNames: String(form.get("variables") || "")
+        .split(",").map((value) => value.trim()).filter(Boolean),
+    };
+    if (templateId) {
+      await api(`/whatsapp/templates/${encodeURIComponent(templateId)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      document.querySelector("#whatsapp-admin-message").textContent =
+        "Template updated in Omni and resubmitted for approval. Sync after WhatsApp reviews it.";
+    } else {
+      const createFingerprint = JSON.stringify({
+        ...payload,
         name: form.get("name"),
-        category: form.get("category"),
         language: form.get("language"),
-        previewText: form.get("preview"),
-        variableNames: String(form.get("variables") || "").split(",").map((value) => value.trim()).filter(Boolean),
-        providerApproved: form.get("approved") === "on",
-        isVisible: form.get("visible") === "on",
-      }),
-    });
-    templateForm.reset();
+      });
+      if (whatsappTemplateForm.dataset.createFingerprint !== createFingerprint) {
+        whatsappTemplateForm.dataset.idempotencyKey = crypto.randomUUID();
+        whatsappTemplateForm.dataset.createFingerprint = createFingerprint;
+      }
+      await api("/whatsapp/templates", {
+        method: "POST",
+        headers: { "Idempotency-Key": whatsappTemplateForm.dataset.idempotencyKey },
+        body: JSON.stringify({
+          ...payload,
+          name: form.get("name"),
+          language: form.get("language"),
+        }),
+      });
+      delete whatsappTemplateForm.dataset.idempotencyKey;
+      delete whatsappTemplateForm.dataset.createFingerprint;
+      document.querySelector("#whatsapp-admin-message").textContent =
+        "Template submitted to WhatsApp for approval. It will become selectable after approval and sync.";
+    }
+    resetWhatsAppTemplateEditor();
     await loadWhatsAppAdmin();
   } catch (error) {
-    document.querySelector("#whatsapp-admin-message").textContent = error.message;
+    document.querySelector("#whatsapp-admin-message").textContent = describeError(error);
   } finally {
-    submitButton.disabled = false;
+    whatsappTemplateSubmit.disabled = false;
   }
 });
 
@@ -370,29 +455,49 @@ document.querySelector("#whatsapp-templates-table").addEventListener("click", as
   const button = event.target.closest("[data-whatsapp-template]");
   if (!button) return;
   try {
-    const data = await getWhatsAppAdminData();
-    const template = data.templates.find((item) => item.id === button.dataset.whatsappTemplate);
+    const template = whatsappTemplateCache.find((item) => item.id === button.dataset.whatsappTemplate);
     if (!template) throw new Error("Template no longer exists. Refresh and try again.");
-    await api(`/whatsapp/templates/${encodeURIComponent(template.id)}`, {
-      method: "PUT",
-      body: JSON.stringify({
-        category: template.category,
-        externalTemplateKey: template.externalTemplateKey,
-        name: template.name,
-        language: template.language,
-        previewText: template.previewText,
-        variableNames: template.variableNames,
-        providerApproved: button.dataset.field === "providerApproved"
-          ? button.dataset.value === "true"
-          : template.providerApproved,
-        isVisible: button.dataset.field === "isVisible"
-          ? button.dataset.value === "true"
-          : template.isVisible,
-      }),
-    });
+    const action = button.dataset.templateAction;
+    if (action === "edit") {
+      whatsappTemplateForm.elements.templateId.value = template.id;
+      whatsappTemplateForm.elements.name.value = template.name;
+      whatsappTemplateForm.elements.name.disabled = true;
+      whatsappTemplateForm.elements.language.value = template.language;
+      whatsappTemplateForm.elements.language.disabled = true;
+      whatsappTemplateForm.elements.category.value = template.category;
+      whatsappTemplateForm.elements.components.value =
+        JSON.stringify(template.providerComponents || [], null, 2);
+      whatsappTemplateForm.elements.preview.value = template.previewText || "";
+      whatsappTemplateForm.elements.variables.value =
+        Array.isArray(template.variableNames) ? template.variableNames.join(",") : "";
+      whatsappTemplateSubmit.textContent = "Update template on Omni";
+      whatsappTemplateCancelEdit.classList.remove("hidden");
+      whatsappTemplateForm.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (action === "delete") {
+      if (!confirm(`Delete "${template.name}" from WhatsApp? This cannot be undone.`)) return;
+      await api(`/whatsapp/templates/${encodeURIComponent(template.id)}`, { method: "DELETE" });
+      document.querySelector("#whatsapp-admin-message").textContent =
+        "Template deleted from Omni and hidden from owners.";
+    } else if (action === "variables") {
+      const input = document.querySelector(`[data-template-variables="${CSS.escape(template.id)}"]`);
+      const variableNames = input.value.split(",").map((value) => value.trim()).filter(Boolean);
+      await api(`/whatsapp/templates/${encodeURIComponent(template.id)}`, {
+        method: "PUT",
+        body: JSON.stringify({ variableNames }),
+      });
+      document.querySelector("#whatsapp-admin-message").textContent =
+        "Variable mapping saved for Synapse message personalization.";
+    } else if (action === "visibility") {
+      await api(`/whatsapp/templates/${encodeURIComponent(template.id)}`, {
+        method: "PUT",
+        body: JSON.stringify({ isVisible: button.dataset.value === "true" }),
+      });
+    }
     await loadWhatsAppAdmin();
   } catch (error) {
-    document.querySelector("#whatsapp-admin-message").textContent = error.message;
+    document.querySelector("#whatsapp-admin-message").textContent = describeError(error);
   }
 });
 

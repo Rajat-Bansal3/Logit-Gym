@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { env } from "../../env";
 import type { Prisma } from "../../generated/client";
 import {
 	WhatsAppMessageStatus,
@@ -9,11 +10,16 @@ import { AppError } from "../../shared/errors/app-errors";
 import { fcmService } from "../../shared/services/fcm.service";
 import { appLogger } from "../../shared/utils/logger";
 import { client } from "../../shared/utils/prisma";
-import { type OmniWebhookEvent, omniWhatsAppService } from "./omni-whatsapp.service";
+import {
+	type OmniTemplateCreateRequest,
+	type OmniWebhookEvent,
+	type OmniWhatsAppTemplate,
+	omniWhatsAppService,
+} from "./omni-whatsapp.service";
 
 const DEFAULT_LOW_BALANCE_THRESHOLD_PAISE = 2000;
-const DEFAULT_UTILITY_PRICE_PAISE = 23;
-const DEFAULT_MARKETING_PRICE_PAISE = 90;
+const DEFAULT_UTILITY_PRICE_PAISE = 25;
+const DEFAULT_MARKETING_PRICE_PAISE = 100;
 const WHATSAPP_MEMBER_PAGE_SIZE = 100;
 const WHATSAPP_BULK_SEND_LIMIT = 100;
 
@@ -67,6 +73,22 @@ function serializeMember(member: WhatsAppMemberRecord) {
 
 function normalizeMemberIds(memberIds: string[]): string[] {
 	return [...new Set(memberIds.map((id) => id.trim()).filter(Boolean))];
+}
+
+function templateBodyText(components: Array<Record<string, unknown>>): string {
+	const body = components.find((component) => String(component.type).toUpperCase() === "BODY");
+	return typeof body?.text === "string" ? body.text : "";
+}
+
+function providerTemplateCategory(category: string): WhatsAppTemplateCategory {
+	if (
+		category === WhatsAppTemplateCategory.UTILITY ||
+		category === WhatsAppTemplateCategory.MARKETING ||
+		category === WhatsAppTemplateCategory.AUTHENTICATION
+	) {
+		return category;
+	}
+	throw new AppError(`Omni returned an unsupported WhatsApp template category: ${category}`, 502);
 }
 
 function omniIdempotencyKey(gymId: string, idempotencyKey: string): string {
@@ -146,6 +168,214 @@ export class WhatsAppService {
 		return provider.configured;
 	}
 
+	async syncOmniTemplates() {
+		const sync = await provider.syncTemplates();
+		const { templates: providerTemplates, ...syncResult } = sync;
+		for (const item of providerTemplates) {
+			await this.saveProviderTemplate(item);
+		}
+		await client.whatsAppTemplate.updateMany({
+			where: {
+				providerConfigId: sync.configId,
+				providerTemplateId:
+					providerTemplates.length > 0
+						? { notIn: providerTemplates.map((template) => template.id) }
+						: { not: null },
+			},
+			data: {
+				providerApproved: false,
+				providerStatus: "DELETED",
+				providerRejectionReason: null,
+				isVisible: false,
+			},
+		});
+		return { ...syncResult, synced: providerTemplates.length };
+	}
+
+	async listOmniTemplates() {
+		return provider.listTemplates();
+	}
+
+	private async saveProviderTemplate(item: OmniWhatsAppTemplate) {
+		const category = providerTemplateCategory(item.category);
+		const status = item.status.toUpperCase();
+		const approved = status === "APPROVED";
+		const canShowToOwners = approved && category !== WhatsAppTemplateCategory.AUTHENTICATION;
+		const existing = await client.whatsAppTemplate.findUnique({
+			where: {
+				externalTemplateKey_language: {
+					externalTemplateKey: item.name,
+					language: item.language,
+				},
+			},
+		});
+		const components = item.components ?? [];
+		const bodyText = templateBodyText(components);
+		const variableNames =
+			existing && Array.isArray(existing.variableNames) ? existing.variableNames.map(String) : [];
+		return client.whatsAppTemplate.upsert({
+			where: {
+				externalTemplateKey_language: {
+					externalTemplateKey: item.name,
+					language: item.language,
+				},
+			},
+			create: {
+				category,
+				externalTemplateKey: item.name,
+				name: item.name,
+				language: item.language,
+				previewText: bodyText || item.name,
+				variableNames,
+				providerApproved: approved,
+				providerTemplateId: item.id,
+				providerConfigId: item.configId,
+				providerStatus: status,
+				providerRejectionReason: item.rejectionReason ?? null,
+				providerComponents: components as Prisma.InputJsonValue,
+				isVisible: false,
+			},
+			update: {
+				category,
+				providerApproved: approved,
+				providerTemplateId: item.id,
+				providerConfigId: item.configId,
+				providerStatus: status,
+				providerRejectionReason: item.rejectionReason ?? null,
+				providerComponents: components as Prisma.InputJsonValue,
+				...(bodyText && { previewText: bodyText }),
+				...(!canShowToOwners && { isVisible: false }),
+			},
+		});
+	}
+
+	async createOmniTemplate(input: {
+		name: string;
+		language: string;
+		category: WhatsAppTemplateCategory;
+		components: Array<Record<string, unknown>>;
+		previewText?: string;
+		variableNames: string[];
+		idempotencyKey: string;
+	}) {
+		const providerInput: OmniTemplateCreateRequest = {
+			name: input.name,
+			language: input.language,
+			category: input.category,
+			components: input.components,
+		};
+		const created = await provider.createTemplate(providerInput, input.idempotencyKey);
+		const status = (created.status ?? "PENDING").toUpperCase();
+		const bodyText = templateBodyText(input.components);
+		return client.whatsAppTemplate.upsert({
+			where: {
+				externalTemplateKey_language: {
+					externalTemplateKey: input.name,
+					language: input.language,
+				},
+			},
+			create: {
+				category: input.category,
+				externalTemplateKey: input.name,
+				name: input.name,
+				language: input.language,
+				previewText: input.previewText || bodyText || input.name,
+				variableNames: input.variableNames,
+				providerApproved: status === "APPROVED",
+				providerTemplateId: created.id,
+				providerConfigId: created.configId,
+				providerStatus: status,
+				providerComponents: input.components as Prisma.InputJsonValue,
+				isVisible: false,
+			},
+			update: {
+				category: input.category,
+				previewText: input.previewText || bodyText || input.name,
+				variableNames: input.variableNames,
+				providerApproved: status === "APPROVED",
+				providerTemplateId: created.id,
+				providerConfigId: created.configId,
+				providerStatus: status,
+				providerRejectionReason: null,
+				providerComponents: input.components as Prisma.InputJsonValue,
+				isVisible: false,
+			},
+		});
+	}
+
+	async updateAdminTemplate(
+		id: string,
+		input: {
+			isVisible?: boolean;
+			variableNames?: string[];
+			category?: WhatsAppTemplateCategory;
+			components?: Array<Record<string, unknown>>;
+			previewText?: string;
+		},
+	) {
+		const template = await client.whatsAppTemplate.findUnique({ where: { id } });
+		if (!template) {
+			throw new AppError("Template not found.", 404);
+		}
+		if (
+			input.isVisible === true &&
+			(!template.providerApproved || template.category === WhatsAppTemplateCategory.AUTHENTICATION)
+		) {
+			throw new AppError(
+				"Only approved Utility or Marketing templates can be shown to owners.",
+				409,
+			);
+		}
+		const components = input.components;
+		const category = input.category;
+		const providerChanged = Boolean(template.providerTemplateId && (category || components));
+		if (template.providerTemplateId && (category || components)) {
+			await provider.updateTemplate(template.providerTemplateId, {
+				...(category && { category }),
+				...(components && { components }),
+			});
+		}
+		const bodyText = components ? templateBodyText(components) : "";
+		return client.whatsAppTemplate.update({
+			where: { id },
+			data: {
+				...(category && { category }),
+				...(input.variableNames && { variableNames: input.variableNames }),
+				...(input.previewText && { previewText: input.previewText }),
+				...(components && {
+					providerComponents: components as Prisma.InputJsonValue,
+					...(bodyText && { previewText: bodyText }),
+				}),
+				...(input.isVisible !== undefined && { isVisible: input.isVisible }),
+				...(providerChanged && {
+					providerApproved: false,
+					providerStatus: "PENDING",
+					providerRejectionReason: null,
+					isVisible: false,
+				}),
+			},
+		});
+	}
+
+	async deleteAdminTemplate(id: string) {
+		const template = await client.whatsAppTemplate.findUnique({ where: { id } });
+		if (!template) {
+			throw new AppError("Template not found.", 404);
+		}
+		if (template.providerTemplateId) {
+			await provider.deleteTemplate(template.providerTemplateId);
+		}
+		return client.whatsAppTemplate.update({
+			where: { id },
+			data: {
+				providerApproved: false,
+				providerStatus: "DELETED",
+				providerRejectionReason: null,
+				isVisible: false,
+			},
+		});
+	}
+
 	async ensureOmniWebhook(): Promise<void> {
 		await provider.ensureWebhook();
 	}
@@ -162,6 +392,72 @@ export class WhatsAppService {
 	}
 
 	async handleOmniWebhook(event: OmniWebhookEvent): Promise<void> {
+		if (!event.id || !event.timestamp || Number.isNaN(Date.parse(event.timestamp))) {
+			throw new AppError("Omni webhook event is missing its id or timestamp.", 400, {
+				code: "INVALID_OMNI_WEBHOOK",
+			});
+		}
+		if (event.type === "template.status_updated") {
+			const data =
+				event.data && typeof event.data === "object" ? (event.data as Record<string, unknown>) : {};
+			const template =
+				data.template && typeof data.template === "object"
+					? (data.template as Record<string, unknown>)
+					: {};
+			const status = typeof template.status === "string" ? template.status.toUpperCase() : "";
+			if (!["APPROVED", "PENDING", "REJECTED", "PAUSED", "DISABLED"].includes(status)) {
+				return;
+			}
+			const providerTemplateId = typeof template.id === "string" ? template.id : undefined;
+			const name = typeof template.name === "string" ? template.name : undefined;
+			const language = typeof template.language === "string" ? template.language : undefined;
+			await client.$transaction(async (tx) => {
+				if (
+					await tx.whatsAppProviderWebhookEvent.findUnique({
+						where: { eventId: event.id },
+						select: { id: true },
+					})
+				) {
+					return;
+				}
+				await tx.whatsAppProviderWebhookEvent.create({
+					data: {
+						eventId: event.id,
+						eventType: event.type,
+						occurredAt: new Date(event.timestamp),
+					},
+				});
+				if (!providerTemplateId && (!name || !language)) {
+					return;
+				}
+				const where = providerTemplateId
+					? { providerTemplateId }
+					: {
+							externalTemplateKey_language: {
+								externalTemplateKey: name as string,
+								language: language as string,
+							},
+						};
+				const approved = status === "APPROVED";
+				await tx.whatsAppTemplate.updateMany({
+					where,
+					data: {
+						providerStatus: status,
+						providerApproved: approved,
+						...(status === "REJECTED" && {
+							providerRejectionReason:
+								typeof template.rejectionReason === "string"
+									? template.rejectionReason
+									: typeof template.rejection_reason === "string"
+										? template.rejection_reason
+										: "Template was rejected by WhatsApp.",
+						}),
+						...(!approved && { isVisible: false }),
+					},
+				});
+			});
+			return;
+		}
 		const statusByEvent = {
 			"message.sent": WhatsAppMessageStatus.SENT,
 			"message.delivered": WhatsAppMessageStatus.DELIVERED,
@@ -175,11 +471,6 @@ export class WhatsAppService {
 			return;
 		}
 
-		if (!event.id || !event.timestamp || Number.isNaN(Date.parse(event.timestamp))) {
-			throw new AppError("Omni webhook event is missing its id or timestamp.", 400, {
-				code: "INVALID_OMNI_WEBHOOK",
-			});
-		}
 		const data =
 			event.data && typeof event.data === "object" ? (event.data as Record<string, unknown>) : {};
 		const message =
@@ -376,7 +667,13 @@ export class WhatsAppService {
 			balancePaise: gym.whatsappWallet?.balancePaise ?? 0,
 			utilityFreeUsed: gym.whatsappWallet?.utilityFreeUsed ?? 0,
 		}));
-		return { settings, templates, wallets };
+		return {
+			settings,
+			templates,
+			wallets,
+			providerConfigured: provider.configured,
+			providerSenderPhone: provider.configured ? env.OMNI_WHATSAPP_PHONE : null,
+		};
 	}
 
 	async setAdminSettings(
@@ -400,37 +697,6 @@ export class WhatsAppService {
 				pricePerMessagePaise: marketingPricePerMessagePaise,
 			},
 		});
-	}
-
-	async saveTemplate(input: {
-		id?: string;
-		category: WhatsAppTemplateCategory;
-		externalTemplateKey: string;
-		name: string;
-		language: string;
-		previewText: string;
-		variableNames: string[];
-		providerApproved: boolean;
-		isVisible: boolean;
-	}) {
-		const data = {
-			category: input.category,
-			externalTemplateKey: input.externalTemplateKey,
-			name: input.name,
-			language: input.language,
-			previewText: input.previewText,
-			variableNames: input.variableNames,
-			providerApproved: input.providerApproved,
-			isVisible: input.isVisible,
-		};
-		if (!input.id) {
-			return client.whatsAppTemplate.create({ data });
-		}
-		const existing = await client.whatsAppTemplate.findUnique({ where: { id: input.id } });
-		if (!existing) {
-			throw new AppError("Template not found.", 404);
-		}
-		return client.whatsAppTemplate.update({ where: { id: input.id }, data });
 	}
 
 	async creditWallet(gymId: string, amountPaise: number, note: string) {
@@ -504,7 +770,13 @@ export class WhatsAppService {
 		});
 		const [templates, members, history] = await Promise.all([
 			client.whatsAppTemplate.findMany({
-				where: { isVisible: true, providerApproved: true },
+				where: {
+					isVisible: true,
+					providerApproved: true,
+					category: {
+						in: [WhatsAppTemplateCategory.UTILITY, WhatsAppTemplateCategory.MARKETING],
+					},
+				},
 				orderBy: [{ category: "asc" }, { name: "asc" }],
 				select: {
 					id: true,
@@ -670,6 +942,9 @@ export class WhatsAppService {
 		}
 		if (!template) {
 			throw new AppError("This message template is no longer available.", 409);
+		}
+		if (template.category === WhatsAppTemplateCategory.AUTHENTICATION) {
+			throw new AppError("Authentication templates cannot be used for member messaging.", 409);
 		}
 		if (members.length !== memberIds.length) {
 			throw new AppError("One or more selected members are no longer available.", 404);
@@ -903,6 +1178,9 @@ export class WhatsAppService {
 		}
 		if (!template) {
 			throw new AppError("This message template is no longer available.", 409);
+		}
+		if (template.category === WhatsAppTemplateCategory.AUTHENTICATION) {
+			throw new AppError("Authentication templates cannot be used for member messaging.", 409);
 		}
 		const optedOut =
 			template.category === WhatsAppTemplateCategory.UTILITY

@@ -21,8 +21,17 @@ router.get("/referrals", catchAsync(controller.getReferrals));
 router.post("/refunds", catchAsync(controller.requestRefund));
 router.get("/whatsapp", catchAsync(whatsAppAdminController.getData));
 router.put("/whatsapp/settings", catchAsync(whatsAppAdminController.setSettings));
+router.get(
+	"/whatsapp/templates/provider",
+	catchAsync(whatsAppAdminController.listProviderTemplates),
+);
+router.post("/whatsapp/templates/sync", catchAsync(whatsAppAdminController.syncTemplates));
 router.post("/whatsapp/templates", catchAsync(whatsAppAdminController.createTemplate));
 router.put("/whatsapp/templates/:templateId", catchAsync(whatsAppAdminController.updateTemplate));
+router.delete(
+	"/whatsapp/templates/:templateId",
+	catchAsync(whatsAppAdminController.deleteTemplate),
+);
 router.post("/whatsapp/wallets/:gymId/credit", catchAsync(whatsAppAdminController.creditWallet));
 
 export default router;

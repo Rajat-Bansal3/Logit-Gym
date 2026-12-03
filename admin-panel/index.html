@@ -85,7 +85,7 @@
         <section class="view" id="view-whatsapp">
           <p id="whatsapp-admin-message" class="message" role="status"></p>
           <h2>WhatsApp pricing &amp; wallet</h2>
-          <p class="note">Set the category price in rupees. Utility messages cost ₹0.23 and marketing messages cost ₹0.90 by default. Credit a wallet only after confirming payment.</p>
+          <p class="note">Set the category price in rupees. Utility messages cost ₹0.25 and marketing/promotional messages cost ₹1.00 by default. Credit a wallet only after confirming payment.</p>
           <form id="whatsapp-settings-form" class="inline-form">
             <label>Utility message (₹)<input name="utilityPrice" type="number" min="0.01" step="0.01" required></label>
             <label>Marketing message (₹)<input name="marketingPrice" type="number" min="0.01" step="0.01" required></label>
@@ -93,19 +93,29 @@
             <button type="submit">Save pricing</button>
           </form>
           <h2>Message templates</h2>
-          <p class="note">Only mark a template approved after the WhatsApp provider has approved the exact template key and language.</p>
+          <p class="note">Create templates through Omni, track WhatsApp approval here, and show only approved templates to gym owners. Template edits are resubmitted to WhatsApp for review.</p>
+          <p class="note" id="whatsapp-provider-status"></p>
+          <button type="button" class="secondary" id="whatsapp-template-sync">Sync templates and approval status from Omni</button>
           <form id="whatsapp-template-form" class="inline-form">
-            <label>Template key<input name="key" maxlength="200" required></label>
-            <label>Display name<input name="name" maxlength="100" required></label>
-            <label>Category<select name="category"><option>UTILITY</option><option>MARKETING</option></select></label>
+            <input name="templateId" type="hidden">
+            <label>Template name<input name="name" maxlength="200" pattern="[a-z0-9_]+" placeholder="membership_expiry_reminder_1" required></label>
+            <label>Category<select name="category"><option>UTILITY</option><option>MARKETING</option><option>AUTHENTICATION</option></select></label>
             <label>Language<input name="language" value="en" maxlength="20" required></label>
-            <label>Variables (comma-separated)<input name="variables" placeholder="name,gym_name,expiry_date"></label>
-            <label>Preview text<textarea name="preview" maxlength="1000" required></textarea></label>
-            <label><input name="approved" type="checkbox"> Provider approved</label>
-            <label><input name="visible" type="checkbox" checked> Visible to gym owners</label>
-            <button type="submit">Add template</button>
+            <label>Variable mapping in placeholder order<input name="variables" placeholder="name,gym_name,expiry_date"></label>
+            <label>WhatsApp components JSON<textarea name="components" rows="8" required>[
+  {
+    "type": "BODY",
+    "text": "Hi {{1}}, your membership at {{2}} expires on {{3}}. Reply if you need help renewing. — {{2}}",
+    "example": {
+      "body_text": [["Aarav", "Your Gym", "31 December 2026"]]
+    }
+  }
+]</textarea></label>
+            <label>Preview text (optional)<textarea name="preview" maxlength="1000"></textarea></label>
+            <button type="submit">Create template in Omni</button>
+            <button type="button" class="secondary hidden" id="whatsapp-template-cancel-edit">Cancel edit</button>
           </form>
-          <div class="table-wrap"><table><thead><tr><th>Name</th><th>Category</th><th>Provider key</th><th>Approval</th><th>Visibility</th><th></th></tr></thead><tbody id="whatsapp-templates-table"></tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th>Template</th><th>Category</th><th>WhatsApp approval</th><th>Variable mapping</th><th>Owner app visibility</th><th>Actions</th></tr></thead><tbody id="whatsapp-templates-table"></tbody></table></div>
           <h2>Gym wallets</h2>
           <form id="whatsapp-credit-form" class="inline-form">
             <label>Gym<select name="gymId" id="whatsapp-gym-select" required></select></label>

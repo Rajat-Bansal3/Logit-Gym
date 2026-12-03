@@ -6,6 +6,8 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 
+ALTER TYPE "WhatsAppTemplateCategory" ADD VALUE IF NOT EXISTS 'AUTHENTICATION';
+
 DO $$ BEGIN
   CREATE TYPE "WhatsAppMessageStatus" AS ENUM ('PENDING', 'SENT', 'FAILED');
 EXCEPTION WHEN duplicate_object THEN NULL;
@@ -26,8 +28,8 @@ END $$;
 CREATE TABLE IF NOT EXISTS "whatsapp_global_settings" (
   "id" TEXT NOT NULL DEFAULT 'global',
   "pricePerMessagePaise" INTEGER,
-  "utilityPricePerMessagePaise" INTEGER NOT NULL DEFAULT 23,
-  "marketingPricePerMessagePaise" INTEGER NOT NULL DEFAULT 90,
+  "utilityPricePerMessagePaise" INTEGER NOT NULL DEFAULT 25,
+  "marketingPricePerMessagePaise" INTEGER NOT NULL DEFAULT 100,
   "lowBalanceThresholdPaise" INTEGER NOT NULL DEFAULT 2000,
   "providerName" TEXT NOT NULL DEFAULT 'UNCONFIGURED',
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -36,9 +38,23 @@ CREATE TABLE IF NOT EXISTS "whatsapp_global_settings" (
 );
 
 ALTER TABLE "whatsapp_global_settings"
-  ADD COLUMN IF NOT EXISTS "utilityPricePerMessagePaise" INTEGER NOT NULL DEFAULT 23;
+  ADD COLUMN IF NOT EXISTS "utilityPricePerMessagePaise" INTEGER NOT NULL DEFAULT 25;
 ALTER TABLE "whatsapp_global_settings"
-  ADD COLUMN IF NOT EXISTS "marketingPricePerMessagePaise" INTEGER NOT NULL DEFAULT 90;
+  ADD COLUMN IF NOT EXISTS "marketingPricePerMessagePaise" INTEGER NOT NULL DEFAULT 100;
+ALTER TABLE "whatsapp_global_settings"
+  ALTER COLUMN "utilityPricePerMessagePaise" SET DEFAULT 25;
+ALTER TABLE "whatsapp_global_settings"
+  ALTER COLUMN "marketingPricePerMessagePaise" SET DEFAULT 100;
+
+UPDATE "whatsapp_global_settings"
+SET "utilityPricePerMessagePaise" = 25, "updatedAt" = CURRENT_TIMESTAMP
+WHERE "utilityPricePerMessagePaise" = 23;
+UPDATE "whatsapp_global_settings"
+SET "marketingPricePerMessagePaise" = 100, "updatedAt" = CURRENT_TIMESTAMP
+WHERE "marketingPricePerMessagePaise" = 90;
+UPDATE "whatsapp_global_settings"
+SET "pricePerMessagePaise" = 100, "updatedAt" = CURRENT_TIMESTAMP
+WHERE "pricePerMessagePaise" = 90;
 
 CREATE TABLE IF NOT EXISTS "birthday_automations" (
   "id" TEXT NOT NULL,
@@ -65,6 +81,11 @@ CREATE TABLE IF NOT EXISTS "whatsapp_templates" (
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "whatsapp_templates_pkey" PRIMARY KEY ("id")
 );
+ALTER TABLE "whatsapp_templates" ADD COLUMN IF NOT EXISTS "providerTemplateId" TEXT;
+ALTER TABLE "whatsapp_templates" ADD COLUMN IF NOT EXISTS "providerConfigId" TEXT;
+ALTER TABLE "whatsapp_templates" ADD COLUMN IF NOT EXISTS "providerStatus" TEXT NOT NULL DEFAULT 'LOCAL_ONLY';
+ALTER TABLE "whatsapp_templates" ADD COLUMN IF NOT EXISTS "providerRejectionReason" TEXT;
+ALTER TABLE "whatsapp_templates" ADD COLUMN IF NOT EXISTS "providerComponents" JSONB NOT NULL DEFAULT '[]';
 
 CREATE TABLE IF NOT EXISTS "whatsapp_wallets" (
   "id" TEXT NOT NULL,
@@ -146,10 +167,17 @@ CREATE TABLE IF NOT EXISTS "whatsapp_messages" (
 ALTER TABLE "whatsapp_messages" ADD COLUMN IF NOT EXISTS "providerStatusAt" TIMESTAMP(3);
 ALTER TABLE "whatsapp_messages" ADD COLUMN IF NOT EXISTS "refundedPaise" INTEGER NOT NULL DEFAULT 0;
 
-CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_templates_externalTemplateKey_key"
-  ON "whatsapp_templates"("externalTemplateKey");
+ALTER TABLE "whatsapp_templates"
+  DROP CONSTRAINT IF EXISTS "whatsapp_templates_externalTemplateKey_key";
+DROP INDEX IF EXISTS "whatsapp_templates_externalTemplateKey_key";
+CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_templates_externalTemplateKey_language_key"
+  ON "whatsapp_templates"("externalTemplateKey", "language");
+CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_templates_providerTemplateId_key"
+  ON "whatsapp_templates"("providerTemplateId");
 CREATE INDEX IF NOT EXISTS "whatsapp_templates_isVisible_category_idx"
   ON "whatsapp_templates"("isVisible", "category");
+CREATE INDEX IF NOT EXISTS "whatsapp_templates_providerConfigId_providerStatus_idx"
+  ON "whatsapp_templates"("providerConfigId", "providerStatus");
 CREATE UNIQUE INDEX IF NOT EXISTS "whatsapp_wallets_gymId_key"
   ON "whatsapp_wallets"("gymId");
 CREATE INDEX IF NOT EXISTS "members_gym_birthday_month_day_idx"

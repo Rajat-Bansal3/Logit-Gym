@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { WhatsAppTemplateCategory } from "../../generated/enums";
@@ -9,16 +10,27 @@ const settingsSchema = z.object({
 	marketingPricePerMessagePaise: z.number().int().positive(),
 	lowBalanceThresholdPaise: z.number().int().nonnegative(),
 });
-const templateSchema = z.object({
+const createTemplateSchema = z.object({
 	category: z.nativeEnum(WhatsAppTemplateCategory),
-	externalTemplateKey: z.string().trim().min(1).max(200),
-	name: z.string().trim().min(1).max(100),
+	name: z
+		.string()
+		.trim()
+		.regex(/^[a-z0-9_]+$/)
+		.max(200),
 	language: z.string().trim().min(2).max(20),
-	previewText: z.string().trim().min(1).max(1000),
+	components: z.array(z.record(z.string(), z.unknown())).min(1).max(10),
+	previewText: z.string().trim().max(1000).optional(),
 	variableNames: z.array(z.string().trim().min(1).max(50)).max(20),
-	providerApproved: z.boolean(),
-	isVisible: z.boolean(),
 });
+const updateTemplateSchema = z
+	.object({
+		category: z.nativeEnum(WhatsAppTemplateCategory).optional(),
+		components: z.array(z.record(z.string(), z.unknown())).min(1).max(10).optional(),
+		previewText: z.string().trim().max(1000).optional(),
+		variableNames: z.array(z.string().trim().min(1).max(50)).max(20).optional(),
+		isVisible: z.boolean().optional(),
+	})
+	.refine((value) => Object.keys(value).length > 0, "Provide at least one template update.");
 const creditSchema = z.object({
 	amountPaise: z.number().int().positive(),
 	note: z.string().trim().min(2).max(300),
@@ -41,17 +53,45 @@ export class WhatsAppAdminController {
 		});
 	};
 
+	listProviderTemplates = async (_req: Request, res: Response) => {
+		res.json({ success: true, data: await service.listOmniTemplates() });
+	};
+
+	syncTemplates = async (_req: Request, res: Response) => {
+		res.json({ success: true, data: await service.syncOmniTemplates() });
+	};
+
 	createTemplate = async (req: Request, res: Response) => {
-		const input = templateSchema.parse(req.body);
-		res.status(201).json({ success: true, data: await service.saveTemplate(input) });
+		const input = createTemplateSchema.parse(req.body);
+		const idempotencyKey = req.header("Idempotency-Key") || randomUUID();
+		const { previewText, ...templateInput } = input;
+		res.status(201).json({
+			success: true,
+			data: await service.createOmniTemplate({
+				...templateInput,
+				...(previewText !== undefined && { previewText }),
+				idempotencyKey,
+			}),
+		});
 	};
 
 	updateTemplate = async (req: Request, res: Response) => {
-		const input = templateSchema.parse(req.body);
+		const input = updateTemplateSchema.parse(req.body);
 		res.json({
 			success: true,
-			data: await service.saveTemplate({ ...input, id: String(req.params.templateId) }),
+			data: await service.updateAdminTemplate(String(req.params.templateId), {
+				...(input.isVisible !== undefined && { isVisible: input.isVisible }),
+				...(input.variableNames !== undefined && { variableNames: input.variableNames }),
+				...(input.category !== undefined && { category: input.category }),
+				...(input.components !== undefined && { components: input.components }),
+				...(input.previewText !== undefined && { previewText: input.previewText }),
+			}),
 		});
+	};
+
+	deleteTemplate = async (req: Request, res: Response) => {
+		await service.deleteAdminTemplate(String(req.params.templateId));
+		res.status(204).end();
 	};
 
 	creditWallet = async (req: Request, res: Response) => {

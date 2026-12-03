@@ -639,6 +639,7 @@ model NotificationLog {
 enum WhatsAppTemplateCategory {
   UTILITY
   MARKETING
+  AUTHENTICATION
 }
 
 enum WhatsAppMessageStatus {
@@ -668,8 +669,8 @@ enum OwnerReferralStatus {
 model WhatsAppGlobalSettings {
   id                       String   @id @default("global")
   pricePerMessagePaise     Int?
-  utilityPricePerMessagePaise   Int      @default(23)
-  marketingPricePerMessagePaise Int      @default(90)
+  utilityPricePerMessagePaise   Int      @default(25)
+  marketingPricePerMessagePaise Int      @default(100)
   lowBalanceThresholdPaise Int      @default(2000)
   providerName             String   @default("UNCONFIGURED")
   createdAt                DateTime @default(now())
@@ -679,21 +680,28 @@ model WhatsAppGlobalSettings {
 }
 
 model WhatsAppTemplate {
-  id                  String                    @id @default(cuid())
-  category            WhatsAppTemplateCategory
-  externalTemplateKey String                    @unique
-  name                String
-  language            String
-  previewText         String
-  variableNames       Json                      @default("[]")
-  providerApproved    Boolean                   @default(false)
-  isVisible           Boolean                   @default(true)
-  createdAt           DateTime                  @default(now())
-  updatedAt           DateTime                  @updatedAt
-  messages            WhatsAppMessage[]
-  birthdayAutomations BirthdayAutomation[]
+  id                      String                    @id @default(cuid())
+  category                WhatsAppTemplateCategory
+  externalTemplateKey     String
+  name                    String
+  language                String
+  previewText             String
+  variableNames           Json                      @default("[]")
+  providerApproved        Boolean                   @default(false)
+  providerTemplateId      String?                   @unique
+  providerConfigId        String?
+  providerStatus          String                    @default("LOCAL_ONLY")
+  providerRejectionReason String?
+  providerComponents      Json                      @default("[]")
+  isVisible               Boolean                   @default(true)
+  createdAt               DateTime                  @default(now())
+  updatedAt               DateTime                  @updatedAt
+  messages                WhatsAppMessage[]
+  birthdayAutomations    BirthdayAutomation[]
 
+  @@unique([externalTemplateKey, language])
   @@index([isVisible, category])
+  @@index([providerConfigId, providerStatus])
   @@map("whatsapp_templates")
 }
 

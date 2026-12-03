@@ -103,8 +103,8 @@ export class BirthdayService {
 			: null;
 		const price =
 			template?.category === WhatsAppTemplateCategory.UTILITY
-				? (settings?.utilityPricePerMessagePaise ?? 23)
-				: (settings?.marketingPricePerMessagePaise ?? 90);
+				? (settings?.utilityPricePerMessagePaise ?? 25)
+				: (settings?.marketingPricePerMessagePaise ?? 100);
 		const local = localDateParts(new Date());
 		const todaysBirthdayCount =
 			automation?.enabled === true && template
@@ -221,8 +221,8 @@ export class BirthdayService {
 
 			const messagePrice =
 				template.category === WhatsAppTemplateCategory.UTILITY
-					? (settings?.utilityPricePerMessagePaise ?? 23)
-					: (settings?.marketingPricePerMessagePaise ?? 90);
+					? (settings?.utilityPricePerMessagePaise ?? 25)
+					: (settings?.marketingPricePerMessagePaise ?? 100);
 			const requiredBalance = messagePrice * eligibleMembers.length;
 			if (gym.whatsappWallet.balancePaise < requiredBalance) {
 				try {
