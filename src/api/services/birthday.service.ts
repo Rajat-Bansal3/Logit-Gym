@@ -5,7 +5,7 @@ import { appLogger } from "../../shared/utils/logger";
 import { client } from "../../shared/utils/prisma";
 import { freeUtilityMessagesRemaining, WhatsAppService } from "./whatsapp.service";
 
-const BIRTHDAY_TEMPLATE_PATTERN = /^birthday_template_\d+$/i;
+const BIRTHDAY_TEMPLATE_PATTERN = /^birthday/i;
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 const TIME_ZONE = "Asia/Kolkata";
 
@@ -151,12 +151,15 @@ export class BirthdayService {
 					id: input.templateId,
 					isVisible: true,
 					providerApproved: true,
-					name: { startsWith: "birthday_template_" },
+					name: { startsWith: "birthday" },
 				},
 				select: { id: true, name: true },
 			});
 			if (!template || !BIRTHDAY_TEMPLATE_PATTERN.test(template.name)) {
-				throw new AppError("Choose a visible, approved birthday_template_N message template.", 400);
+				throw new AppError(
+					"Choose a visible, approved template whose name starts with birthday.",
+					400,
+				);
 			}
 		}
 		await client.birthdayAutomation.upsert({
