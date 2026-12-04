@@ -3,6 +3,7 @@ import { OwnerReferralStatus, WhatsAppWalletTransactionKind } from "../../genera
 import { AppError } from "../../shared/errors/app-errors";
 import { client } from "../../shared/utils/prisma";
 import { createRZPPlan, razorpay } from "../../shared/utils/rzp";
+import { freeUtilityMessagesRemaining, INCLUDED_FREE_UTILITY_MESSAGES } from "./whatsapp.service";
 
 const createPlanSchema = z.object({
 	name: z.string().trim().min(1).max(80),
@@ -110,6 +111,13 @@ export class AdminService {
 							plan: { select: { name: true } },
 						},
 					},
+					whatsappWallet: {
+						select: {
+							utilityFreeUsed: true,
+							utilityFreeReserved: true,
+							utilityFreeGranted: true,
+						},
+					},
 					_count: { select: { members: { where: { isDeleted: false } } } },
 				},
 			}),
@@ -136,13 +144,25 @@ export class AdminService {
 			collectionTotals.map((total) => [total.gymId, total._sum.amount ?? 0]),
 		);
 
-		return gyms.map((gym) => ({
-			...gym,
-			memberCount: gym._count.members,
-			subscriptionRevenue: revenueByGym.get(gym.id) ?? 0,
-			gymCollections: collectionsByGym.get(gym.id) ?? 0,
-			_count: undefined,
-		}));
+		return gyms.map((gym) => {
+			const wallet = gym.whatsappWallet;
+			const freeUsage = {
+				utilityFreeUsed: wallet?.utilityFreeUsed ?? 0,
+				utilityFreeReserved: wallet?.utilityFreeReserved ?? 0,
+				utilityFreeGranted: wallet?.utilityFreeGranted ?? 0,
+			};
+			return {
+				...gym,
+				memberCount: gym._count.members,
+				subscriptionRevenue: revenueByGym.get(gym.id) ?? 0,
+				gymCollections: collectionsByGym.get(gym.id) ?? 0,
+				freeUtilityMessagesUsed: freeUsage.utilityFreeUsed,
+				freeUtilityMessagesAllowance: INCLUDED_FREE_UTILITY_MESSAGES + freeUsage.utilityFreeGranted,
+				freeUtilityMessagesRemaining: freeUtilityMessagesRemaining(freeUsage),
+				whatsappWallet: undefined,
+				_count: undefined,
+			};
+		});
 	};
 
 	getPlans = async () => client.plan.findMany({ orderBy: { createdAt: "desc" } });

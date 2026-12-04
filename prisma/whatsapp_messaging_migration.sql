@@ -94,11 +94,14 @@ CREATE TABLE IF NOT EXISTS "whatsapp_wallets" (
   "balancePaise" INTEGER NOT NULL DEFAULT 0,
   "utilityFreeUsed" INTEGER NOT NULL DEFAULT 0,
   "utilityFreeReserved" INTEGER NOT NULL DEFAULT 0,
+  "utilityFreeGranted" INTEGER NOT NULL DEFAULT 0,
   "lowBalanceAlertSent" BOOLEAN NOT NULL DEFAULT FALSE,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "whatsapp_wallets_pkey" PRIMARY KEY ("id")
 );
+ALTER TABLE "whatsapp_wallets"
+  ADD COLUMN IF NOT EXISTS "utilityFreeGranted" INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS "whatsapp_wallet_ledger" (
   "id" TEXT NOT NULL,
@@ -156,6 +159,7 @@ CREATE TABLE IF NOT EXISTS "whatsapp_messages" (
   "failureCode" TEXT,
   "providerMessageId" TEXT,
   "isFree" BOOLEAN NOT NULL DEFAULT FALSE,
+  "freeQuotaFinalized" BOOLEAN NOT NULL DEFAULT FALSE,
   "chargePaise" INTEGER NOT NULL DEFAULT 0,
   "refundedPaise" INTEGER NOT NULL DEFAULT 0,
   "balanceBefore" INTEGER NOT NULL,
@@ -166,6 +170,8 @@ CREATE TABLE IF NOT EXISTS "whatsapp_messages" (
 );
 ALTER TABLE "whatsapp_messages" ADD COLUMN IF NOT EXISTS "providerStatusAt" TIMESTAMP(3);
 ALTER TABLE "whatsapp_messages" ADD COLUMN IF NOT EXISTS "refundedPaise" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "whatsapp_messages"
+  ADD COLUMN IF NOT EXISTS "freeQuotaFinalized" BOOLEAN NOT NULL DEFAULT FALSE;
 
 ALTER TABLE "whatsapp_templates"
   DROP CONSTRAINT IF EXISTS "whatsapp_templates_externalTemplateKey_key";

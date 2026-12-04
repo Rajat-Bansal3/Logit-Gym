@@ -35,6 +35,9 @@ const creditSchema = z.object({
 	amountPaise: z.number().int().positive(),
 	note: z.string().trim().min(2).max(300),
 });
+const freeMessageGrantSchema = z.object({
+	amount: z.number().int().positive().max(10_000),
+});
 
 export class WhatsAppAdminController {
 	getData = async (_req: Request, res: Response) => {
@@ -100,6 +103,15 @@ export class WhatsAppAdminController {
 		res.status(201).json({
 			success: true,
 			data: await service.creditWallet(gymId, input.amountPaise, input.note),
+		});
+	};
+
+	grantFreeMessages = async (req: Request, res: Response) => {
+		const gymId = String(req.params.gymId);
+		const input = freeMessageGrantSchema.parse(req.body);
+		res.json({
+			success: true,
+			data: await service.grantFreeUtilityMessages(gymId, input.amount),
 		});
 	};
 }

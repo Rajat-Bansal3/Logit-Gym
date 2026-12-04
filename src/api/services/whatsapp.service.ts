@@ -20,6 +20,7 @@ import {
 const DEFAULT_LOW_BALANCE_THRESHOLD_PAISE = 2000;
 const DEFAULT_UTILITY_PRICE_PAISE = 25;
 const DEFAULT_MARKETING_PRICE_PAISE = 100;
+export const INCLUDED_FREE_UTILITY_MESSAGES = 100;
 const WHATSAPP_MEMBER_PAGE_SIZE = 100;
 const WHATSAPP_BULK_SEND_LIMIT = 100;
 
@@ -94,6 +95,71 @@ function providerTemplateCategory(category: string): WhatsAppTemplateCategory {
 function omniIdempotencyKey(gymId: string, idempotencyKey: string): string {
 	const digest = createHash("sha256").update(`${gymId}:${idempotencyKey}`).digest("hex");
 	return `synapse-${digest}`;
+}
+
+export function freeUtilityMessagesRemaining(wallet: {
+	utilityFreeUsed: number;
+	utilityFreeReserved: number;
+	utilityFreeGranted: number;
+}): number {
+	return Math.max(
+		0,
+		INCLUDED_FREE_UTILITY_MESSAGES +
+			wallet.utilityFreeGranted -
+			wallet.utilityFreeUsed -
+			wallet.utilityFreeReserved,
+	);
+}
+
+async function settleFreeUtilityReservation(
+	tx: Prisma.TransactionClient,
+	messageId: string,
+	walletId: string,
+	accepted: boolean,
+): Promise<void> {
+	const message = await tx.whatsAppMessage.updateMany({
+		where: { id: messageId, isFree: true, freeQuotaFinalized: false },
+		data: {
+			freeQuotaFinalized: true,
+			...(!accepted && { isFree: false }),
+		},
+	});
+	if (message.count === 0) {
+		return;
+	}
+
+	const wallet = await tx.whatsAppWallet.updateMany({
+		where: { id: walletId, utilityFreeReserved: { gt: 0 } },
+		data: {
+			utilityFreeReserved: { decrement: 1 },
+			...(accepted && { utilityFreeUsed: { increment: 1 } }),
+		},
+	});
+	if (wallet.count !== 1) {
+		throw new AppError("The free WhatsApp message reservation could not be finalized.", 500);
+	}
+}
+
+async function refundFreeUtilityMessage(
+	tx: Prisma.TransactionClient,
+	messageId: string,
+	walletId: string,
+): Promise<void> {
+	const message = await tx.whatsAppMessage.updateMany({
+		where: { id: messageId, isFree: true, freeQuotaFinalized: true },
+		data: { isFree: false },
+	});
+	if (message.count === 0) {
+		return;
+	}
+
+	const wallet = await tx.whatsAppWallet.updateMany({
+		where: { id: walletId, utilityFreeUsed: { gt: 0 } },
+		data: { utilityFreeUsed: { decrement: 1 } },
+	});
+	if (wallet.count !== 1) {
+		throw new AppError("The failed free WhatsApp message could not be returned to quota.", 500);
+	}
 }
 
 function normalizeIndianPhone(phone: string | null): string {
@@ -530,6 +596,15 @@ export class WhatsAppService {
 				) {
 					return;
 				}
+				const messageFailed =
+					nextStatus === WhatsAppMessageStatus.FAILED ||
+					nextStatus === WhatsAppMessageStatus.CANCELLED;
+				if (messageFailed) {
+					await settleFreeUtilityReservation(tx, localMessage.id, localMessage.walletId, false);
+					await refundFreeUtilityMessage(tx, localMessage.id, localMessage.walletId);
+				} else {
+					await settleFreeUtilityReservation(tx, localMessage.id, localMessage.walletId, true);
+				}
 
 				const failure =
 					message.failure && typeof message.failure === "object"
@@ -655,6 +730,8 @@ export class WhatsAppService {
 							enabled: true,
 							balancePaise: true,
 							utilityFreeUsed: true,
+							utilityFreeReserved: true,
+							utilityFreeGranted: true,
 						},
 					},
 				},
@@ -666,6 +743,15 @@ export class WhatsAppService {
 			enabled: gym.whatsappWallet?.enabled ?? false,
 			balancePaise: gym.whatsappWallet?.balancePaise ?? 0,
 			utilityFreeUsed: gym.whatsappWallet?.utilityFreeUsed ?? 0,
+			utilityFreeReserved: gym.whatsappWallet?.utilityFreeReserved ?? 0,
+			utilityFreeGranted: gym.whatsappWallet?.utilityFreeGranted ?? 0,
+			utilityFreeAllowance:
+				INCLUDED_FREE_UTILITY_MESSAGES + (gym.whatsappWallet?.utilityFreeGranted ?? 0),
+			utilityFreeRemaining: freeUtilityMessagesRemaining({
+				utilityFreeUsed: gym.whatsappWallet?.utilityFreeUsed ?? 0,
+				utilityFreeReserved: gym.whatsappWallet?.utilityFreeReserved ?? 0,
+				utilityFreeGranted: gym.whatsappWallet?.utilityFreeGranted ?? 0,
+			}),
 		}));
 		return {
 			settings,
@@ -742,6 +828,28 @@ export class WhatsAppService {
 		});
 	}
 
+	async grantFreeUtilityMessages(gymId: string, amount: number) {
+		const gym = await client.gym.findFirst({
+			where: { id: gymId, isDeleted: false },
+			select: { id: true },
+		});
+		if (!gym) {
+			throw new AppError("Gym not found.", 404);
+		}
+		const wallet = await this.ensureWallet(gymId);
+		const updated = await client.whatsAppWallet.update({
+			where: { id: wallet.id },
+			data: { utilityFreeGranted: { increment: amount } },
+		});
+		return {
+			gymId,
+			utilityFreeGranted: updated.utilityFreeGranted,
+			utilityFreeAllowance: INCLUDED_FREE_UTILITY_MESSAGES + updated.utilityFreeGranted,
+			utilityFreeMessagesUsed: updated.utilityFreeUsed,
+			utilityFreeRemaining: freeUtilityMessagesRemaining(updated),
+		};
+	}
+
 	private assertOwnerGym = async (gymId: string, ownerId: string) => {
 		const gym = await client.gym.findFirst({
 			where: { id: gymId, ownerId, isDeleted: false },
@@ -807,8 +915,8 @@ export class WhatsAppService {
 		return {
 			enabled: wallet.enabled,
 			balancePaise: wallet.balancePaise,
-			freeUtilityMessagesUsed: 0,
-			freeUtilityMessagesRemaining: 0,
+			freeUtilityMessagesUsed: wallet.utilityFreeUsed,
+			freeUtilityMessagesRemaining: freeUtilityMessagesRemaining(wallet),
 			pricePerMessagePaise: settings.marketingPricePerMessagePaise,
 			utilityPricePerMessagePaise: settings.utilityPricePerMessagePaise,
 			marketingPricePerMessagePaise: settings.marketingPricePerMessagePaise,
@@ -979,16 +1087,16 @@ export class WhatsAppService {
 				}
 			})
 			.map((member) => member.id);
-		const freeMessages = 0;
-		const paidMessages = memberIds.length;
+		const freeMessages = isUtility
+			? Math.min(memberIds.length, freeUtilityMessagesRemaining(wallet))
+			: 0;
+		const paidMessages = memberIds.length - freeMessages;
 		const pricePerMessagePaise = isUtility
 			? (settings?.utilityPricePerMessagePaise ?? DEFAULT_UTILITY_PRICE_PAISE)
 			: (settings?.marketingPricePerMessagePaise ?? DEFAULT_MARKETING_PRICE_PAISE);
 		const estimatedCostPaise = paidMessages * pricePerMessagePaise;
-		const maximumAffordableRecipients = Math.min(
-			memberIds.length,
-			Math.floor(wallet.balancePaise / pricePerMessagePaise),
-		);
+		const maximumAffordableRecipients =
+			freeMessages + Math.min(paidMessages, Math.floor(wallet.balancePaise / pricePerMessagePaise));
 		const overBudgetRecipients = Math.max(0, memberIds.length - maximumAffordableRecipients);
 		if (overBudgetRecipients > 0) {
 			try {
@@ -1231,15 +1339,25 @@ export class WhatsAppService {
 			});
 			return serializeMessage(failed);
 		}
-		if (price <= 0) {
-			throw new AppError("Paid WhatsApp messaging is not available yet. No message was sent.", 409);
-		}
 		const messageId = randomUUID();
-		let reservation: { before: number; after: number; chargePaise: number };
+		let reservation: {
+			before: number;
+			after: number;
+			chargePaise: number;
+			isFree: boolean;
+		};
 		try {
 			reservation = await client.$transaction(async (tx) => {
-				const rows = await tx.$queryRaw<{ balancePaise: number }[]>`
-						SELECT "balancePaise" FROM "whatsapp_wallets"
+				const rows = await tx.$queryRaw<
+					{
+						balancePaise: number;
+						utilityFreeUsed: number;
+						utilityFreeReserved: number;
+						utilityFreeGranted: number;
+					}[]
+				>`
+						SELECT "balancePaise", "utilityFreeUsed", "utilityFreeReserved", "utilityFreeGranted"
+						FROM "whatsapp_wallets"
 						WHERE "id" = ${wallet.id}
 						FOR UPDATE
 					`;
@@ -1247,29 +1365,47 @@ export class WhatsAppService {
 				if (!current) {
 					throw new AppError("Your WhatsApp wallet could not be found.", 404);
 				}
-				if (current.balancePaise < price) {
+				const isFree =
+					template.category === WhatsAppTemplateCategory.UTILITY &&
+					current.utilityFreeUsed + current.utilityFreeReserved <
+						INCLUDED_FREE_UTILITY_MESSAGES + current.utilityFreeGranted;
+				if (!isFree && price <= 0) {
+					throw new AppError(
+						"Paid WhatsApp messaging is not available yet. No message was sent.",
+						409,
+					);
+				}
+				if (!isFree && current.balancePaise < price) {
 					throw new AppError(
 						"Your WhatsApp balance is too low. Contact Synapse to top up and try again.",
 						402,
 					);
 				}
 				const before = current.balancePaise;
-				const after = before - price;
-				await tx.whatsAppWallet.update({
-					where: { id: wallet.id },
-					data: { balancePaise: after },
-				});
-				await tx.whatsAppWalletLedger.create({
-					data: {
-						walletId: wallet.id,
-						kind: WhatsAppWalletTransactionKind.MESSAGE_CHARGE,
-						amountPaise: -price,
-						balanceBefore: before,
-						balanceAfter: after,
-						reference: messageId,
-						note: `WhatsApp ${template.category.toLowerCase()} message`,
-					},
-				});
+				const chargePaise = isFree ? 0 : price;
+				const after = before - chargePaise;
+				if (isFree) {
+					await tx.whatsAppWallet.update({
+						where: { id: wallet.id },
+						data: { utilityFreeReserved: { increment: 1 } },
+					});
+				} else {
+					await tx.whatsAppWallet.update({
+						where: { id: wallet.id },
+						data: { balancePaise: after },
+					});
+					await tx.whatsAppWalletLedger.create({
+						data: {
+							walletId: wallet.id,
+							kind: WhatsAppWalletTransactionKind.MESSAGE_CHARGE,
+							amountPaise: -price,
+							balanceBefore: before,
+							balanceAfter: after,
+							reference: messageId,
+							note: `WhatsApp ${template.category.toLowerCase()} message`,
+						},
+					});
+				}
 				await tx.whatsAppMessage.create({
 					data: {
 						id: messageId,
@@ -1285,13 +1421,14 @@ export class WhatsAppService {
 						category: template.category,
 						provider: provider.name,
 						status: WhatsAppMessageStatus.PENDING,
-						isFree: false,
-						chargePaise: price,
+						isFree,
+						freeQuotaFinalized: false,
+						chargePaise,
 						balanceBefore: before,
 						balanceAfter: after,
 					},
 				});
-				return { before, after, chargePaise: price };
+				return { before, after, chargePaise, isFree };
 			});
 		} catch (error) {
 			if (error instanceof AppError) {
@@ -1356,14 +1493,17 @@ export class WhatsAppService {
 					messageId,
 					code: failure.code,
 				});
-				const unknown = await client.whatsAppMessage.update({
-					where: { id: messageId },
-					data: {
-						status: WhatsAppMessageStatus.UNKNOWN,
-						failureReason: failure.message,
-						failureCode: failure.code,
-					},
-					include: messageInclude,
+				const unknown = await client.$transaction(async (tx) => {
+					await settleFreeUtilityReservation(tx, messageId, wallet.id, true);
+					return tx.whatsAppMessage.update({
+						where: { id: messageId },
+						data: {
+							status: WhatsAppMessageStatus.UNKNOWN,
+							failureReason: failure.message,
+							failureCode: failure.code,
+						},
+						include: messageInclude,
+					});
 				});
 				if (
 					reservation.after <=
@@ -1388,6 +1528,9 @@ export class WhatsAppService {
 				requestId: error instanceof AppError ? error.requestId : undefined,
 			});
 			await client.$transaction(async (tx) => {
+				if (reservation.isFree) {
+					await settleFreeUtilityReservation(tx, messageId, wallet.id, false);
+				}
 				if (reservation.chargePaise > 0) {
 					const rows = await tx.$queryRaw<{ balancePaise: number }[]>`
 						SELECT "balancePaise" FROM "whatsapp_wallets"
@@ -1423,7 +1566,6 @@ export class WhatsAppService {
 						status: WhatsAppMessageStatus.FAILED,
 						failureReason: failure.message,
 						failureCode: failure.code,
-						isFree: false,
 						refundedPaise: reservation.chargePaise,
 						balanceAfter: balanceAfterFailure,
 					},
@@ -1437,6 +1579,7 @@ export class WhatsAppService {
 			);
 		}
 		const completed = await client.$transaction(async (tx) => {
+			await settleFreeUtilityReservation(tx, messageId, wallet.id, true);
 			const current = await tx.whatsAppMessage.findUniqueOrThrow({
 				where: { id: messageId },
 				select: { providerStatusAt: true },

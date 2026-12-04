@@ -33,5 +33,9 @@ router.delete(
 	catchAsync(whatsAppAdminController.deleteTemplate),
 );
 router.post("/whatsapp/wallets/:gymId/credit", catchAsync(whatsAppAdminController.creditWallet));
+router.post(
+	"/whatsapp/wallets/:gymId/free-messages",
+	catchAsync(whatsAppAdminController.grantFreeMessages),
+);
 
 export default router;

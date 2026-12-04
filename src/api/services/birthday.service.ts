@@ -3,7 +3,7 @@ import { WhatsAppTemplateCategory } from "../../generated/enums";
 import { AppError } from "../../shared/errors/app-errors";
 import { appLogger } from "../../shared/utils/logger";
 import { client } from "../../shared/utils/prisma";
-import { WhatsAppService } from "./whatsapp.service";
+import { freeUtilityMessagesRemaining, WhatsAppService } from "./whatsapp.service";
 
 const BIRTHDAY_TEMPLATE_PATTERN = /^birthday_template_\d+$/i;
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -117,7 +117,11 @@ export class BirthdayService {
 						)
 					).length
 				: 0;
-		const requiredBalance = price * Math.max(1, todaysBirthdayCount);
+		const freeMessagesRemaining =
+			template?.category === WhatsAppTemplateCategory.UTILITY && wallet
+				? freeUtilityMessagesRemaining(wallet)
+				: 0;
+		const requiredBalance = price * Math.max(0, todaysBirthdayCount - freeMessagesRemaining);
 		return {
 			enabled: automation?.enabled ?? false,
 			sendTime: automation?.sendTime ?? "09:00",
@@ -223,7 +227,12 @@ export class BirthdayService {
 				template.category === WhatsAppTemplateCategory.UTILITY
 					? (settings?.utilityPricePerMessagePaise ?? 25)
 					: (settings?.marketingPricePerMessagePaise ?? 100);
-			const requiredBalance = messagePrice * eligibleMembers.length;
+			const freeMessagesRemaining =
+				template.category === WhatsAppTemplateCategory.UTILITY
+					? freeUtilityMessagesRemaining(gym.whatsappWallet)
+					: 0;
+			const paidMessages = Math.max(0, eligibleMembers.length - freeMessagesRemaining);
+			const requiredBalance = messagePrice * paidMessages;
 			if (gym.whatsappWallet.balancePaise < requiredBalance) {
 				try {
 					await this.whatsAppService.notifyLowBalance(
@@ -250,7 +259,7 @@ export class BirthdayService {
 						template.id,
 						`birthday:${local.year}-${local.month}-${local.day}:${member.id}`,
 					);
-					if (result.status !== "SENT") {
+					if (!["SENT", "QUEUED", "DELIVERED", "READ"].includes(result.status)) {
 						appLogger.warn("Automatic birthday WhatsApp message was not sent", {
 							gymId: gym.id,
 							memberId: member.id,

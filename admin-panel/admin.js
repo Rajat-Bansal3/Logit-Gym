@@ -7,6 +7,7 @@ const logoutButton = document.querySelector("#logout");
 const referralPageSize = 50;
 let referralPage = 1;
 let whatsappTemplateCache = [];
+let gymsCache = [];
 
 const money = (value) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value || 0);
 const date = (value) => value ? new Date(value).toLocaleDateString() : "-";
@@ -59,13 +60,23 @@ function renderStats(data) {
 }
 
 function renderGyms(gyms) {
-  document.querySelector("#gyms-table").innerHTML = gyms.map((gym) => {
+  gymsCache = gyms;
+  const search = document.querySelector("#gyms-search").value.trim().toLowerCase();
+  const visibleGyms = gyms.filter((gym) =>
+    [gym.id, gym.name, gym.owner?.username, gym.owner?.email]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(search),
+  );
+  document.querySelector("#gyms-table").innerHTML = visibleGyms.map((gym) => {
     const current = gym.currentSubscription;
     const owner = gym.owner.email || gym.owner.username;
     const state = gym.isDeleted ? "DELETED" : gym.isSuspended ? "SUSPENDED" : gym.subscriptionStatus;
+    const freeUsage = `${gym.freeUtilityMessagesUsed} / ${gym.freeUtilityMessagesAllowance}<small>${gym.freeUtilityMessagesRemaining} remaining</small>`;
     const actions = gym.isDeleted ? "-" : `<button class="${gym.isSuspended ? "secondary" : "danger"}" data-gym-status="${escapeHtml(gym.id)}" data-suspended="${!gym.isSuspended}">${gym.isSuspended ? "Restore" : "Suspend"}</button>${current?.status === "TRIALING" ? `<button class="secondary" data-trial="${escapeHtml(gym.id)}">Extend trial</button>` : ""}`;
-    return `<tr><td>${escapeHtml(gym.name)}<small>${escapeHtml(owner)} · joined ${date(gym.createdAt)}</small></td><td>${gym.memberCount}</td><td>${escapeHtml(current?.plan?.name || "-")}</td><td>${escapeHtml(state)}<small>period ends ${date(current?.currentPeriodEnd)}</small></td><td>${money(gym.subscriptionRevenue)}</td><td>${money(gym.gymCollections)}</td><td>${actions}</td></tr>`;
-  }).join("") || '<tr><td colspan="7">No gyms found.</td></tr>';
+    return `<tr><td>${escapeHtml(gym.name)}<small>${escapeHtml(owner)} · joined ${date(gym.createdAt)}</small></td><td>${gym.memberCount}</td><td>${escapeHtml(current?.plan?.name || "-")}</td><td>${escapeHtml(state)}<small>period ends ${date(current?.currentPeriodEnd)}</small></td><td>${freeUsage}</td><td>${money(gym.subscriptionRevenue)}</td><td>${money(gym.gymCollections)}</td><td>${actions}</td></tr>`;
+  }).join("") || '<tr><td colspan="8">No gyms match this search.</td></tr>';
 }
 
 function renderPlans(plans) {
@@ -255,7 +266,16 @@ function renderWhatsAppAdmin(data) {
       </tr>`;
     }).join("") || '<tr><td colspan="6">No templates yet. Create one here or sync from Omni.</td></tr>';
   document.querySelector("#whatsapp-wallets-table").innerHTML =
-    data.wallets.map((wallet) => `<tr><td>${escapeHtml(wallet.gym.name)}<small>${escapeHtml(wallet.gym.id)}</small></td><td>${escapeHtml(wallet.gym.owner.username)}</td><td>${wallet.enabled ? "On" : "Off"}</td><td>${formatRupees(wallet.balancePaise)}</td></tr>`).join("") || '<tr><td colspan="4">No WhatsApp wallets yet. They are created when owners open the feature.</td></tr>';
+    data.wallets.map((wallet) => `<tr>
+      <td>${escapeHtml(wallet.gym.name)}<small>${escapeHtml(wallet.gym.id)}</small></td>
+      <td>${escapeHtml(wallet.gym.owner.username)}</td>
+      <td>${wallet.enabled ? "On" : "Off"}</td>
+      <td>${formatRupees(wallet.balancePaise)}</td>
+      <td>${wallet.utilityFreeUsed} / ${wallet.utilityFreeAllowance}</td>
+      <td>${wallet.utilityFreeRemaining}</td>
+      <td>${wallet.utilityFreeGranted}</td>
+      <td><input data-free-grant-amount type="number" min="1" max="10000" step="1" value="10" aria-label="Free Utility messages to grant to ${escapeHtml(wallet.gym.name)}"><button class="secondary" type="button" data-free-grant-gym="${escapeHtml(wallet.gymId)}">Grant</button></td>
+    </tr>`).join("") || '<tr><td colspan="8">No gyms found.</td></tr>';
   document.querySelector("#whatsapp-gym-select").innerHTML = data.wallets
     .map((wallet) => `<option value="${escapeHtml(wallet.gymId)}">${escapeHtml(wallet.gym.name)} (${escapeHtml(wallet.gymId)})</option>`)
     .join("") || '<option value="">No wallets yet</option>';
@@ -311,6 +331,10 @@ document.querySelector("#refresh").addEventListener("click", async () => {
   if (document.querySelector("#view-referrals").classList.contains("active")) {
     await loadReferralAdmin(referralPage);
   }
+});
+
+document.querySelector("#gyms-search").addEventListener("input", () => {
+  renderGyms(gymsCache);
 });
 
 document.querySelectorAll(".tab").forEach((button) => button.addEventListener("click", () => {
@@ -448,6 +472,33 @@ document.querySelector("#whatsapp-credit-form").addEventListener("submit", async
     document.querySelector("#whatsapp-admin-message").textContent = error.message;
   } finally {
     submitButton.disabled = false;
+  }
+});
+
+document.querySelector("#whatsapp-wallets-table").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-free-grant-gym]");
+  if (!button) return;
+  const amount = Number(button.closest("tr").querySelector("[data-free-grant-amount]").value);
+  if (!Number.isInteger(amount) || amount < 1 || amount > 10_000) {
+    document.querySelector("#whatsapp-admin-message").textContent =
+      "Grant between 1 and 10,000 free Utility messages at a time.";
+    return;
+  }
+  const gymId = button.dataset.freeGrantGym;
+  if (!confirm(`Grant ${amount} extra free Utility messages to this gym?`)) return;
+  button.disabled = true;
+  try {
+    await api(`/whatsapp/wallets/${encodeURIComponent(gymId)}/free-messages`, {
+      method: "POST",
+      body: JSON.stringify({ amount }),
+    });
+    document.querySelector("#whatsapp-admin-message").textContent =
+      `Granted ${amount} extra free Utility messages to the gym.`;
+    await loadWhatsAppAdmin();
+  } catch (error) {
+    document.querySelector("#whatsapp-admin-message").textContent = describeError(error);
+  } finally {
+    button.disabled = false;
   }
 });
 

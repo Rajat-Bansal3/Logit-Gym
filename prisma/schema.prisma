@@ -712,6 +712,7 @@ model WhatsAppWallet {
   balancePaise           Int                     @default(0)
   utilityFreeUsed        Int                     @default(0)
   utilityFreeReserved    Int                     @default(0)
+  utilityFreeGranted     Int                     @default(0)
   lowBalanceAlertSent    Boolean                 @default(false)
   createdAt              DateTime                @default(now())
   updatedAt              DateTime                @updatedAt
@@ -819,6 +820,7 @@ model WhatsAppMessage {
   failureCode           String?
   providerMessageId     String?
   isFree                Boolean                   @default(false)
+  freeQuotaFinalized    Boolean                   @default(false)
   chargePaise           Int                       @default(0)
   refundedPaise         Int                       @default(0)
   balanceBefore         Int
