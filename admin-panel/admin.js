@@ -232,6 +232,96 @@ function formatRupees(paise) {
   return money((paise || 0) / 100);
 }
 
+const templateVariableChoices = [
+  { value: "member_name", label: "Member's name", example: "Aarav" },
+  { value: "gym_name", label: "Gym name", example: "Your Gym" },
+  { value: "expiry_date", label: "Membership end date", example: "31 December 2026" },
+  { value: "membership_code", label: "Member code", example: "MEM-1042" },
+  { value: "birthday_date", label: "Member's birthday", example: "12 January" },
+];
+
+function templateBodyInfo(components) {
+  const body = Array.isArray(components)
+    ? components.find((component) => String(component.type).toUpperCase() === "BODY")
+    : null;
+  const text = body && typeof body.text === "string" ? body.text : "";
+  const indexes = [...new Set([...text.matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((match) => Number(match[1])))]
+    .sort((left, right) => left - right);
+  return {
+    text,
+    indexes,
+    valid: indexes.every((index, position) => index === position + 1),
+  };
+}
+
+function suggestTemplateMappings(templateName, text, indexes) {
+  const normalizedName = String(templateName || "").toLowerCase();
+  if (normalizedName === "fee_reminder" && indexes.length === 3) {
+    return ["member_name", "gym_name", "expiry_date"];
+  }
+  const reminderShape = /\{\{\s*1\s*\}\}[\s,!.]*.{0,60}\bmembership\b.{0,24}\b(?:at|with)\s+\{\{\s*2\s*\}\}.{0,32}\b(?:expires?|expired|ends?|end date|renew)\b.{0,20}\{\{\s*3\s*\}\}/i;
+  if (indexes.length === 3 && reminderShape.test(text)) {
+    return ["member_name", "gym_name", "expiry_date"];
+  }
+  return indexes.map((index) => {
+    const token = new RegExp(`\\\\{\\\\{\\\\s*${index}\\\\s*\\\\}\\\\}`);
+    const position = text.search(token);
+    const before = text.slice(Math.max(0, position - 48), position).toLowerCase();
+    const after = text.slice(position + text.match(token)?.[0].length, position + text.match(token)?.[0].length + 48).toLowerCase();
+    const context = `${before} ${after}`;
+    if (/\b(birthday|birth date|born on)\b/.test(context)) return "birthday_date";
+    if (/\b(expir(?:e|es|ed|y)|end date|valid until|renew(?:al| by)?|due date)\b/.test(context)) {
+      return "expiry_date";
+    }
+    if (/\b(member(?:ship)?|card|customer)\s*(?:name|code|id)\b/.test(context)) {
+      return /\b(code|id)\b/.test(context) ? "membership_code" : "member_name";
+    }
+    if (/\b(?:hi|hello|dear|hey)\s*$/.test(before) || (index === 1 && /\b(?:hi|hello|dear|hey)\b/.test(before))) {
+      return "member_name";
+    }
+    if (/\bmembership\s+(?:at|with)\s*$/.test(before) || /\b(?:gym|club|fitness center|studio)\s+name\b/.test(context)) {
+      return "gym_name";
+    }
+    return "";
+  });
+}
+
+function templateMappingMarkup(info, selectedNames, templateId) {
+  if (!info.text || info.indexes.length === 0) {
+    return '<p class="note">This message has no numbered blanks in its body.</p>';
+  }
+  if (!info.valid) {
+    return '<p class="mapping-warning">Number the blanks in order: {{1}}, {{2}}, {{3}}. Fix the template text before saving.</p>';
+  }
+  return info.indexes.map((index, position) => {
+    const selected = selectedNames[position] || "";
+    const options = templateVariableChoices.map((choice) =>
+      `<option value="${choice.value}" ${selected === choice.value ? "selected" : ""}>${escapeHtml(choice.label)}</option>`,
+    ).join("");
+    return `<label class="template-mapping-item">
+      <span>Blank ${index} ({{${index}}})</span>
+      <select data-template-variable="${templateId || "form"}" aria-label="What should go in blank ${index}?">
+        <option value="">Choose what belongs here</option>${options}
+      </select>
+    </label>`;
+  }).join("");
+}
+
+function exampleForTemplateVariable(value) {
+  return templateVariableChoices.find((choice) => choice.value === value)?.example || "";
+}
+
+function renderTemplateMappingPreview(info, mappingNames, target) {
+  if (!info.text) {
+    target.textContent = "Your filled message will appear here.";
+    return;
+  }
+  target.textContent = info.text.replace(/\{\{\s*(\d+)\s*\}\}/g, (placeholder, rawIndex) => {
+    const example = exampleForTemplateVariable(mappingNames[Number(rawIndex) - 1]);
+    return example || `[Choose a value for ${placeholder}]`;
+  });
+}
+
 function renderWhatsAppAdmin(data) {
   whatsappTemplateCache = data.templates;
   document.querySelector("#whatsapp-settings-form [name=utilityPrice]").value =
@@ -246,7 +336,11 @@ function renderWhatsAppAdmin(data) {
   document.querySelector("#whatsapp-templates-table").innerHTML =
     data.templates.map((template) => {
       const status = template.providerStatus || (template.providerApproved ? "APPROVED" : "LOCAL_ONLY");
-      const variables = Array.isArray(template.variableNames) ? template.variableNames.join(", ") : "";
+      const mappingInfo = templateBodyInfo(template.providerComponents);
+      const savedMappings = Array.isArray(template.variableNames) ? template.variableNames : [];
+      const mappings = savedMappings.length === mappingInfo.indexes.length
+        ? savedMappings
+        : suggestTemplateMappings(template.name, mappingInfo.text, mappingInfo.indexes);
       const visibility = template.providerApproved && template.category !== "AUTHENTICATION"
         ? `<button class="secondary" data-template-action="visibility" data-whatsapp-template="${escapeHtml(template.id)}" data-value="${!template.isVisible}">${template.isVisible ? "Hide from owners" : "Show to owners"}</button>`
         : "Available after approval";
@@ -260,7 +354,7 @@ function renderWhatsAppAdmin(data) {
         <td>${escapeHtml(template.name)}<small>${escapeHtml(template.language)}</small>${template.providerRejectionReason ? `<small>${escapeHtml(template.providerRejectionReason)}</small>` : ""}</td>
         <td>${escapeHtml(template.category)}</td>
         <td>${escapeHtml(status)}${template.providerTemplateId ? "" : "<small>Not linked to Omni</small>"}</td>
-        <td><input aria-label="Variable mapping for ${escapeHtml(template.name)}" data-template-variables="${escapeHtml(template.id)}" value="${escapeHtml(variables)}" placeholder="name,gym_name,expiry_date"><button class="secondary" data-template-action="variables" data-whatsapp-template="${escapeHtml(template.id)}">Save mapping</button></td>
+        <td><div class="template-mapping-list">${templateMappingMarkup(mappingInfo, mappings, escapeHtml(template.id))}</div><button class="secondary" data-template-action="variables" data-whatsapp-template="${escapeHtml(template.id)}">Save these answers</button></td>
         <td>${visibility}</td>
         <td>${edit} ${remove}</td>
       </tr>`;
@@ -365,6 +459,35 @@ document.querySelector("#whatsapp-settings-form").addEventListener("submit", asy
 const whatsappTemplateForm = document.querySelector("#whatsapp-template-form");
 const whatsappTemplateSubmit = whatsappTemplateForm.querySelector('button[type="submit"]');
 const whatsappTemplateCancelEdit = document.querySelector("#whatsapp-template-cancel-edit");
+const whatsappTemplateMappings = document.querySelector("#whatsapp-template-mappings");
+const whatsappTemplateMappingPreview = document.querySelector("#whatsapp-template-preview");
+
+function refreshTemplateMappingForm(preferredNames, useSuggestions = false) {
+  const mappingSelects = [...whatsappTemplateMappings.querySelectorAll("[data-template-variable]")];
+  const currentNames = mappingSelects.map((select) => select.value);
+  let components;
+  try {
+    components = JSON.parse(String(whatsappTemplateForm.elements.components.value || "[]"));
+    if (!Array.isArray(components)) throw new Error("Components must be a JSON array.");
+  } catch {
+    whatsappTemplateMappings.innerHTML =
+      '<p class="mapping-warning">Enter valid template components JSON to set up the blanks.</p>';
+    whatsappTemplateMappingPreview.textContent = "Your filled message will appear here.";
+    whatsappTemplateForm.elements.variables.value = "";
+    return;
+  }
+  const info = templateBodyInfo(components);
+  const names = useSuggestions
+    ? suggestTemplateMappings(whatsappTemplateForm.elements.name.value, info.text, info.indexes)
+    : (preferredNames || currentNames).length === info.indexes.length
+      ? (preferredNames || currentNames)
+      : suggestTemplateMappings(whatsappTemplateForm.elements.name.value, info.text, info.indexes);
+  whatsappTemplateMappings.innerHTML = templateMappingMarkup(info, names, "form");
+  const selectedNames = [...whatsappTemplateMappings.querySelectorAll("[data-template-variable]")]
+    .map((select) => select.value);
+  whatsappTemplateForm.elements.variables.value = selectedNames.join(",");
+  renderTemplateMappingPreview(info, selectedNames, whatsappTemplateMappingPreview);
+}
 
 function resetWhatsAppTemplateEditor() {
   whatsappTemplateForm.reset();
@@ -373,7 +496,22 @@ function resetWhatsAppTemplateEditor() {
   whatsappTemplateForm.elements.language.disabled = false;
   whatsappTemplateSubmit.textContent = "Create template in Omni";
   whatsappTemplateCancelEdit.classList.add("hidden");
+  refreshTemplateMappingForm(null, true);
 }
+
+whatsappTemplateForm.elements.components.addEventListener("input", () => {
+  refreshTemplateMappingForm();
+});
+whatsappTemplateForm.elements.name.addEventListener("input", () => {
+  refreshTemplateMappingForm(null, true);
+});
+whatsappTemplateMappings.addEventListener("change", () => {
+  refreshTemplateMappingForm();
+});
+document.querySelector("#whatsapp-template-suggest-mappings").addEventListener("click", () => {
+  refreshTemplateMappingForm(null, true);
+});
+refreshTemplateMappingForm(null, true);
 
 document.querySelector("#whatsapp-template-sync").addEventListener("click", async (event) => {
   const button = event.currentTarget;
@@ -404,12 +542,20 @@ whatsappTemplateForm.addEventListener("submit", async (event) => {
     if (!Array.isArray(components) || components.length === 0) {
       throw new Error("Components JSON must be a non-empty array.");
     }
+    const mappingInfo = templateBodyInfo(components);
+    if (!mappingInfo.valid) {
+      throw new Error("Number the message blanks in order: {{1}}, {{2}}, {{3}}, and so on.");
+    }
+    const variableNames = [...whatsappTemplateMappings.querySelectorAll("[data-template-variable]")]
+      .map((select) => select.value);
+    if (variableNames.length !== mappingInfo.indexes.length || variableNames.some((name) => !name)) {
+      throw new Error("Choose what belongs in every numbered blank before saving the template.");
+    }
     const payload = {
       category: form.get("category"),
       components,
       previewText: String(form.get("preview") || ""),
-      variableNames: String(form.get("variables") || "")
-        .split(",").map((value) => value.trim()).filter(Boolean),
+      variableNames,
     };
     if (templateId) {
       await api(`/whatsapp/templates/${encodeURIComponent(templateId)}`, {
@@ -519,8 +665,9 @@ document.querySelector("#whatsapp-templates-table").addEventListener("click", as
       whatsappTemplateForm.elements.components.value =
         JSON.stringify(template.providerComponents || [], null, 2);
       whatsappTemplateForm.elements.preview.value = template.previewText || "";
-      whatsappTemplateForm.elements.variables.value =
-        Array.isArray(template.variableNames) ? template.variableNames.join(",") : "";
+      refreshTemplateMappingForm(
+        Array.isArray(template.variableNames) ? template.variableNames : [],
+      );
       whatsappTemplateSubmit.textContent = "Update template on Omni";
       whatsappTemplateCancelEdit.classList.remove("hidden");
       whatsappTemplateForm.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -532,8 +679,16 @@ document.querySelector("#whatsapp-templates-table").addEventListener("click", as
       document.querySelector("#whatsapp-admin-message").textContent =
         "Template deleted from Omni and hidden from owners.";
     } else if (action === "variables") {
-      const input = document.querySelector(`[data-template-variables="${CSS.escape(template.id)}"]`);
-      const variableNames = input.value.split(",").map((value) => value.trim()).filter(Boolean);
+      const row = button.closest("tr");
+      const mappingInfo = templateBodyInfo(template.providerComponents);
+      const variableNames = [...row.querySelectorAll("[data-template-variable]")]
+        .map((select) => select.value);
+      if (!mappingInfo.valid) {
+        throw new Error("Number the message blanks in order: {{1}}, {{2}}, {{3}}, and so on.");
+      }
+      if (variableNames.length !== mappingInfo.indexes.length || variableNames.some((name) => !name)) {
+        throw new Error("Choose what belongs in every numbered blank before saving.");
+      }
       await api(`/whatsapp/templates/${encodeURIComponent(template.id)}`, {
         method: "PUT",
         body: JSON.stringify({ variableNames }),

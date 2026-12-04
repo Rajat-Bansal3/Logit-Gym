@@ -102,8 +102,7 @@
             <label>Template name<input name="name" maxlength="200" pattern="[a-z0-9_]+" placeholder="membership_expiry_reminder_1" required></label>
             <label>Category<select name="category"><option>UTILITY</option><option>MARKETING</option><option>AUTHENTICATION</option></select></label>
             <label>Language<input name="language" value="en" maxlength="20" required></label>
-            <label>Variable mapping in placeholder order<input name="variables" placeholder="name,gym_name,expiry_date"></label>
-            <label>WhatsApp components JSON<textarea name="components" rows="8" required>[
+            <label class="template-components-field">WhatsApp template components<textarea name="components" rows="8" required>[
   {
     "type": "BODY",
     "text": "Hi {{1}}, your membership at {{2}} expires on {{3}}. Reply if you need help renewing. — {{2}}",
@@ -112,6 +111,14 @@
     }
   }
 ]</textarea></label>
+            <div class="template-mapping-panel" aria-live="polite">
+              <h3>Tell Synapse what each blank means</h3>
+              <p class="note">In the message, {{1}} means the first blank, {{2}} means the second, and so on. Choose what Synapse should put in each blank. We can suggest answers from your message, but please check them.</p>
+              <button type="button" class="secondary" id="whatsapp-template-suggest-mappings">Suggest answers</button>
+              <div id="whatsapp-template-mappings" class="template-mapping-list"></div>
+              <p id="whatsapp-template-preview" class="template-mapping-preview">Your filled message will appear here.</p>
+              <input name="variables" type="hidden">
+            </div>
             <label>Preview text (optional)<textarea name="preview" maxlength="1000"></textarea></label>
             <button type="submit">Create template in Omni</button>
             <button type="button" class="secondary hidden" id="whatsapp-template-cancel-edit">Cancel edit</button>
