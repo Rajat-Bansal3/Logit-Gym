@@ -81,6 +81,84 @@ function templateBodyText(components: Array<Record<string, unknown>>): string {
 	return typeof body?.text === "string" ? body.text : "";
 }
 
+function templateBodyPlaceholderIndexes(components: Array<Record<string, unknown>>): number[] {
+	return [...templateBodyText(components).matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((match) =>
+		Number(match[1]),
+	);
+}
+
+function defaultTemplateVariableNames(templateName: string, count: number): string[] {
+	if (templateName.toLowerCase() === "fee_reminder" && count <= 3) {
+		return ["member_name", "gym_name", "expiry_date"].slice(0, count);
+	}
+	return [];
+}
+
+const SUPPORTED_TEMPLATE_VARIABLE_NAMES = new Set([
+	"name",
+	"member_name",
+	"gym_name",
+	"expiry_date",
+	"membership_code",
+	"member_code",
+	"birthday_date",
+	"birth_date",
+]);
+
+function resolveTemplateVariableNames(
+	templateName: string,
+	components: Array<Record<string, unknown>>,
+	configuredNames: string[],
+): string[] {
+	const indexes = templateBodyPlaceholderIndexes(components);
+	const uniqueIndexes = [...new Set(indexes)];
+	const placeholderCount = uniqueIndexes.length;
+	if (
+		uniqueIndexes.some((index) => !Number.isInteger(index) || index < 1) ||
+		uniqueIndexes.some((index) => index > placeholderCount)
+	) {
+		throw new AppError(
+			"WhatsApp template placeholders must be numbered consecutively from {{1}}.",
+			409,
+			{
+				code: "WHATSAPP_TEMPLATE_PLACEHOLDERS_INVALID",
+			},
+		);
+	}
+	let resolvedNames = configuredNames;
+	if (configuredNames.length !== placeholderCount) {
+		const inferredNames = defaultTemplateVariableNames(templateName, placeholderCount);
+		if (inferredNames.length === placeholderCount) {
+			resolvedNames = inferredNames;
+		} else {
+			throw new AppError(
+				`Template "${templateName}" has ${placeholderCount} body placeholder(s), but ${configuredNames.length} variable mapping(s). Set the mapping in the admin WhatsApp templates table before sending.`,
+				409,
+				{ code: "WHATSAPP_TEMPLATE_VARIABLE_MAPPING_INVALID" },
+			);
+		}
+	}
+	const unknownNames = resolvedNames.filter((name) => !SUPPORTED_TEMPLATE_VARIABLE_NAMES.has(name));
+	if (unknownNames.length > 0) {
+		throw new AppError(
+			`Template "${templateName}" has unsupported variable mapping(s): ${unknownNames.join(", ")}.`,
+			409,
+			{ code: "WHATSAPP_TEMPLATE_VARIABLE_MAPPING_INVALID" },
+		);
+	}
+	return resolvedNames;
+}
+
+function isJsonObject(value: Prisma.JsonValue): value is Prisma.JsonObject {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function storedTemplateComponents(value: Prisma.JsonValue): Array<Record<string, unknown>> {
+	return Array.isArray(value)
+		? value.filter(isJsonObject).map((component) => ({ ...component }))
+		: [];
+}
+
 function providerTemplateCategory(category: string): WhatsAppTemplateCategory {
 	if (
 		category === WhatsAppTemplateCategory.UTILITY ||
@@ -277,8 +355,12 @@ export class WhatsAppService {
 		});
 		const components = item.components ?? [];
 		const bodyText = templateBodyText(components);
-		const variableNames =
+		const configuredNames =
 			existing && Array.isArray(existing.variableNames) ? existing.variableNames.map(String) : [];
+		const placeholderCount = new Set(templateBodyPlaceholderIndexes(components)).size;
+		const inferredNames = defaultTemplateVariableNames(item.name, placeholderCount);
+		const variableNames =
+			configuredNames.length === placeholderCount ? configuredNames : inferredNames;
 		return client.whatsAppTemplate.upsert({
 			where: {
 				externalTemplateKey_language: {
@@ -333,6 +415,13 @@ export class WhatsAppService {
 		const created = await provider.createTemplate(providerInput, input.idempotencyKey);
 		const status = (created.status ?? "PENDING").toUpperCase();
 		const bodyText = templateBodyText(input.components);
+		const variableNames =
+			input.variableNames.length > 0
+				? input.variableNames
+				: defaultTemplateVariableNames(
+						input.name,
+						new Set(templateBodyPlaceholderIndexes(input.components)).size,
+					);
 		return client.whatsAppTemplate.upsert({
 			where: {
 				externalTemplateKey_language: {
@@ -346,7 +435,7 @@ export class WhatsAppService {
 				name: input.name,
 				language: input.language,
 				previewText: input.previewText || bodyText || input.name,
-				variableNames: input.variableNames,
+				variableNames,
 				providerApproved: status === "APPROVED",
 				providerTemplateId: created.id,
 				providerConfigId: created.configId,
@@ -357,7 +446,7 @@ export class WhatsAppService {
 			update: {
 				category: input.category,
 				previewText: input.previewText || bodyText || input.name,
-				variableNames: input.variableNames,
+				variableNames,
 				providerApproved: status === "APPROVED",
 				providerTemplateId: created.id,
 				providerConfigId: created.configId,
@@ -1054,6 +1143,11 @@ export class WhatsAppService {
 		if (template.category === WhatsAppTemplateCategory.AUTHENTICATION) {
 			throw new AppError("Authentication templates cannot be used for member messaging.", 409);
 		}
+		resolveTemplateVariableNames(
+			template.externalTemplateKey,
+			storedTemplateComponents(template.providerComponents),
+			Array.isArray(template.variableNames) ? template.variableNames.map(String) : [],
+		);
 		if (members.length !== memberIds.length) {
 			throw new AppError("One or more selected members are no longer available.", 404);
 		}
@@ -1259,7 +1353,7 @@ export class WhatsAppService {
 		if (previousAttempt) {
 			return serializeMessage(previousAttempt);
 		}
-		const [wallet, member, template, settings] = await Promise.all([
+		const [wallet, member, template, settings, gym] = await Promise.all([
 			this.ensureWallet(gymId),
 			client.member.findFirst({
 				where: { id: memberId, gymId, isDeleted: false },
@@ -1277,6 +1371,7 @@ export class WhatsAppService {
 				where: { id: templateId, isVisible: true, providerApproved: true },
 			}),
 			client.whatsAppGlobalSettings.findUnique({ where: { id: "global" } }),
+			client.gym.findUnique({ where: { id: gymId }, select: { name: true } }),
 		]);
 		if (!wallet.enabled) {
 			throw new AppError("Turn on WhatsApp messaging for this gym first.", 409);
@@ -1286,6 +1381,9 @@ export class WhatsAppService {
 		}
 		if (!template) {
 			throw new AppError("This message template is no longer available.", 409);
+		}
+		if (!gym) {
+			throw new AppError("This gym is no longer available.", 404);
 		}
 		if (template.category === WhatsAppTemplateCategory.AUTHENTICATION) {
 			throw new AppError("Authentication templates cannot be used for member messaging.", 409);
@@ -1308,6 +1406,53 @@ export class WhatsAppService {
 					: "This member has not agreed to receive WhatsApp offers. Record their permission first.",
 				409,
 			);
+		}
+		const components = storedTemplateComponents(template.providerComponents);
+		const configuredVariableNames = Array.isArray(template.variableNames)
+			? template.variableNames.map(String)
+			: [];
+		const variableNames = resolveTemplateVariableNames(
+			template.externalTemplateKey,
+			components,
+			configuredVariableNames,
+		);
+		const values: Record<string, string> = {
+			name: member.name,
+			member_name: member.name,
+			gym_name: gym.name,
+			expiry_date:
+				member.currentMembership?.endDate?.toLocaleDateString("en-IN", {
+					day: "2-digit",
+					month: "short",
+					year: "numeric",
+					timeZone: "Asia/Kolkata",
+				}) ?? "",
+			membership_code: String(member.membershipCode),
+			member_code: String(member.membershipCode),
+			birthday_date:
+				member.dateOfBirth?.toLocaleDateString("en-IN", {
+					day: "numeric",
+					month: "long",
+					timeZone: "Asia/Kolkata",
+				}) ?? "",
+			birth_date:
+				member.dateOfBirth?.toLocaleDateString("en-IN", {
+					day: "numeric",
+					month: "long",
+					timeZone: "Asia/Kolkata",
+				}) ?? "",
+		};
+		const parameters: string[] = [];
+		for (const name of variableNames) {
+			const value = values[name];
+			if (value === undefined) {
+				throw new AppError(
+					`Template "${template.name}" has an unsupported variable mapping: ${name}.`,
+					409,
+					{ code: "WHATSAPP_TEMPLATE_VARIABLE_MAPPING_INVALID" },
+				);
+			}
+			parameters.push(value);
 		}
 		const phone = normalizeIndianPhone(member.phone);
 		const price =
@@ -1446,40 +1591,13 @@ export class WhatsAppService {
 			throw error;
 		}
 
-		const gym = await client.gym.findUniqueOrThrow({
-			where: { id: gymId },
-			select: { name: true },
-		});
-		const variableNames = Array.isArray(template.variableNames)
-			? template.variableNames.map(String)
-			: [];
-		const values: Record<string, string> = {
-			name: member.name,
-			member_name: member.name,
-			gym_name: gym.name,
-			expiry_date: member.currentMembership?.endDate?.toLocaleDateString("en-IN") ?? "",
-			membership_code: String(member.membershipCode),
-			member_code: String(member.membershipCode),
-			birthday_date:
-				member.dateOfBirth?.toLocaleDateString("en-IN", {
-					day: "numeric",
-					month: "long",
-					timeZone: "Asia/Kolkata",
-				}) ?? "",
-			birth_date:
-				member.dateOfBirth?.toLocaleDateString("en-IN", {
-					day: "numeric",
-					month: "long",
-					timeZone: "Asia/Kolkata",
-				}) ?? "",
-		};
 		let providerResult: { messageId: string };
 		try {
 			providerResult = await provider.sendTemplate({
 				to: `+${phone}`,
 				templateKey: template.externalTemplateKey,
 				language: template.language,
-				parameters: variableNames.map((name) => values[name] ?? ""),
+				parameters,
 				idempotencyKey: omniIdempotencyKey(gymId, idempotencyKey),
 				internalMessageId: messageId,
 			});

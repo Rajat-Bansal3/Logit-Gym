@@ -266,7 +266,8 @@ export class OmniWhatsAppService {
 	}
 
 	async sendTemplate(input: OmniTemplateSend): Promise<{ messageId: string }> {
-		const from = await this.getSenderId();
+		await this.getSenderId();
+		const from = `+${phoneDigits(env.OMNI_WHATSAPP_PHONE)}`;
 		const body = {
 			channel: "whatsapp",
 			type: "template",
@@ -286,6 +287,16 @@ export class OmniWhatsAppService {
 			},
 			metadata: { synapse_message_id: input.internalMessageId },
 		};
+		if (env.OMNI_LOG_REQUEST_BODY) {
+			appLogger.warn("Temporary Omni WhatsApp request-body logging is enabled", {
+				endpoint: `${OMNI_API_URL}/messages`,
+				parameters: input.parameters.map((text, index) => ({
+					position: index + 1,
+					text,
+				})),
+				body,
+			});
+		}
 		let idempotencyKey = input.idempotencyKey;
 
 		for (let attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt += 1) {
