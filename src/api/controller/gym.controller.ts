@@ -10,8 +10,8 @@ import {
 	createPlanSchema,
 	createSubscriptionSchema,
 	deviceCommandsQuerySchema,
-	machineAddonPaymentLinkSchema,
 	getPresignedUrlsSchema,
+	machineAddonPaymentLinkSchema,
 	syncDataSchema,
 	updateGymSchema,
 	updateMembershipPackageSchema,
@@ -305,7 +305,16 @@ export class GymController {
 						throw new GymError(GymErrorCode.NOT_FOUND, "worksheet not found");
 					}
 
-					const rawMembers = xlsx.utils.sheet_to_json(worksheet);
+					const rawMembers = xlsx.utils.sheet_to_json(worksheet).map((row) => {
+						if (typeof row !== "object" || row === null || Array.isArray(row)) {
+							return row;
+						}
+						const fields = row as Record<string, unknown>;
+						return {
+							...fields,
+							MachineID: fields["Machine ID"] ?? fields.MachineID ?? fields.MachineId,
+						};
+					});
 					console.log(`📥 bulkAddMembers: read ${rawMembers.length} rows from sheet "${sheet}"`);
 
 					const parsedMembers = bulkMembersSchema.safeParse(rawMembers);

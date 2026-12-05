@@ -122,6 +122,10 @@ export const bulkMember = z.object({
 	DOB: z.coerce.date().optional(),
 	Weight: z.number().optional(),
 	Height: z.number().optional(),
+	MachineID: z.preprocess(
+		(value) => (typeof value === "number" ? String(value) : value),
+		z.string().trim().optional(),
+	),
 });
 export type bulkMemberType = z.infer<typeof bulkMember>;
 export const bulkMembersSchema = z.array(bulkMember);
@@ -154,6 +158,7 @@ export type CreatePlanRepoInput = CreatePlanInput & { rzp_planID: string };
 
 export type ValidMember = {
 	membershipCode: number;
+	rowNumber: number;
 	data: bulkMemberType;
 };
 export type UpdateGym = z.infer<typeof updateGymSchema>;

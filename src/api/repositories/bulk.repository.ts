@@ -411,9 +411,9 @@ export class BulkRepository {
 		gymId: string,
 		members: ValidMember[],
 		gym_username: string,
-	): Promise<void> {
+	): Promise<{ id: string; membershipCode: number }[]> {
 		if (members.length === 0) {
-			return;
+			return [];
 		}
 
 		const now = new Date();
@@ -427,9 +427,9 @@ export class BulkRepository {
 			return { ...m, username };
 		});
 
-		await this.client.$transaction(
+		return this.client.$transaction(
 			async (tx) => {
-				const insertedMembers = await tx.$queryRaw<{ id: string; username: string }[]>`
+				const insertedMembers = await tx.$queryRaw<{ id: string; membershipCode: number }[]>`
         INSERT INTO members (
           id, "gymId", name, username, "membershipCode",
           phone, email, "dateOfBirth", gender,
@@ -462,7 +462,7 @@ export class BulkRepository {
               )`,
 					),
 				)}
-        RETURNING id, username
+        RETURNING id, "membershipCode"
       `;
 
 				const hashedPasswords = await Promise.all(
@@ -517,6 +517,7 @@ export class BulkRepository {
 					),
 				)}
       `;
+				return insertedMembers;
 			},
 			{ timeout: 30000, maxWait: 30000 },
 		);

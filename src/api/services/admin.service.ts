@@ -1,8 +1,12 @@
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import { env } from "../../env";
 import { OwnerReferralStatus, WhatsAppWalletTransactionKind } from "../../generated/enums";
 import { AppError } from "../../shared/errors/app-errors";
 import { client } from "../../shared/utils/prisma";
 import { createRZPPlan, razorpay } from "../../shared/utils/rzp";
+import { MachineRepository } from "../repositories/machine.repository";
+import { AuthService } from "./auth.service";
 import { freeUtilityMessagesRemaining, INCLUDED_FREE_UTILITY_MESSAGES } from "./whatsapp.service";
 
 const createPlanSchema = z.object({
@@ -23,6 +27,23 @@ export const adminReferralQuerySchema = z.object({
 	page: z.coerce.number().int().min(1).max(100_000).default(1),
 	limit: z.coerce.number().int().min(1).max(100).default(50),
 });
+export const adminMemberGymSearchSchema = z.object({
+	search: z.string().trim().min(2).max(80),
+});
+export const adminMemberSearchSchema = z.object({
+	search: z.string().trim().min(1).max(80),
+});
+export const adminMemberDeletionSchema = z.discriminatedUnion("deleteAll", [
+	z.object({
+		deleteAll: z.literal(true),
+		confirmGymName: z.string().trim().min(1).max(100),
+	}),
+	z.object({
+		deleteAll: z.literal(false),
+		memberIds: z.array(z.string().min(1)).min(1).max(100),
+		confirmation: z.literal("DELETE"),
+	}),
+]);
 
 export class AdminService {
 	getOverview = async () => {
@@ -163,6 +184,217 @@ export class AdminService {
 				_count: undefined,
 			};
 		});
+	};
+
+	searchMemberDeletionGyms = async (search: string) => {
+		const results = await client.gym.findMany({
+			where: {
+				isDeleted: false,
+				name: { contains: search, mode: "insensitive" },
+			},
+			orderBy: { name: "asc" },
+			take: 51,
+			select: {
+				id: true,
+				name: true,
+				owner: { select: { username: true } },
+				_count: { select: { members: { where: { isDeleted: false } } } },
+			},
+		});
+		return {
+			gyms: results.slice(0, 50).map((gym) => ({
+				id: gym.id,
+				name: gym.name,
+				ownerUsername: gym.owner.username,
+				memberCount: gym._count.members,
+			})),
+			hasMore: results.length > 50,
+		};
+	};
+
+	searchMemberDeletionMembers = async (gymId: string, search: string) => {
+		const gym = await client.gym.findFirst({
+			where: { id: gymId, isDeleted: false },
+			select: { id: true },
+		});
+		if (!gym) {
+			throw new AppError("Gym not found", 404);
+		}
+
+		const parsedCode = Number(search);
+		const numericCode =
+			/^\d+$/.test(search) && Number.isSafeInteger(parsedCode) ? parsedCode : undefined;
+		const members = await client.member.findMany({
+			where: {
+				gymId,
+				isDeleted: false,
+				OR: [
+					{ name: { contains: search, mode: "insensitive" } },
+					...(numericCode !== undefined ? [{ membershipCode: numericCode }] : []),
+				],
+			},
+			orderBy: [{ name: "asc" }, { membershipCode: "asc" }],
+			take: 101,
+			select: {
+				id: true,
+				name: true,
+				membershipCode: true,
+				status: true,
+				createdAt: true,
+			},
+		});
+		return { members: members.slice(0, 100), hasMore: members.length > 100 };
+	};
+
+	deleteMembersForGym = async (gymId: string, input: z.infer<typeof adminMemberDeletionSchema>) => {
+		const gym = await client.gym.findFirst({
+			where: { id: gymId, isDeleted: false },
+			select: { id: true, name: true },
+		});
+		if (!gym) {
+			throw new AppError("Gym not found", 404);
+		}
+		if (input.deleteAll && input.confirmGymName !== gym.name) {
+			throw new AppError("The gym name confirmation did not match.", 400);
+		}
+
+		const memberIds = input.deleteAll ? undefined : [...new Set(input.memberIds)];
+		const members = await client.member.findMany({
+			where: {
+				gymId,
+				isDeleted: false,
+				...(memberIds ? { id: { in: memberIds } } : {}),
+			},
+			orderBy: { id: "asc" },
+			select: {
+				id: true,
+				userId: true,
+				membershipCode: true,
+				memberMachines: {
+					select: { machine: { select: { serialNumber: true } } },
+				},
+			},
+		});
+		if (memberIds && members.length !== memberIds.length) {
+			throw new AppError("One or more selected members were not found in this gym.", 404);
+		}
+
+		const passwordHash = members.some((member) => member.userId)
+			? await new AuthService().hashPassword(randomBytes(48).toString("base64url"))
+			: null;
+
+		for (let offset = 0; offset < members.length; offset += 50) {
+			const batch = members.slice(offset, offset + 50);
+			const batchMemberIds = batch.map((member) => member.id);
+			await client.$transaction(
+				async (tx) => {
+					await tx.memberMachine.deleteMany({
+						where: { memberId: { in: batchMemberIds } },
+					});
+					await tx.whatsAppConsent.deleteMany({
+						where: { memberId: { in: batchMemberIds } },
+					});
+					await tx.whatsAppMessage.updateMany({
+						where: { memberId: { in: batchMemberIds } },
+						data: {
+							recipientName: "Deleted member",
+							recipientPhone: "REDACTED",
+						},
+					});
+
+					for (const member of batch) {
+						await tx.member.update({
+							where: { id: member.id },
+							data: {
+								name: "Deleted member",
+								username: `deleted_member_${member.id}@invalid.local`,
+								dateOfBirth: null,
+								address: null,
+								phone: null,
+								email: null,
+								avatarUrl: null,
+								gender: null,
+								emergencyContact: null,
+								weight: null,
+								height: null,
+								age: null,
+								status: "INACTIVE",
+								isDeleted: true,
+							},
+						});
+						if (member.userId && passwordHash) {
+							await tx.deviceToken.deleteMany({
+								where: { userId: member.userId },
+							});
+							await tx.user.update({
+								where: { id: member.userId },
+								data: {
+									username: `deleted_user_${member.userId}@invalid.local`,
+									email: null,
+									password: passwordHash,
+									referralCode: null,
+								},
+							});
+						}
+					}
+				},
+				{ timeout: 30_000, maxWait: 10_000 },
+			);
+		}
+
+		const machineRepository = new MachineRepository(client);
+		const machineRemovalFailures: {
+			memberId: string;
+			machineIds: string[];
+			reason: string;
+		}[] = [];
+		const machineAssignments = members
+			.map((member) => ({
+				memberId: member.id,
+				membershipCode: member.membershipCode,
+				serialNumbers: member.memberMachines.map((link) => link.machine.serialNumber),
+			}))
+			.filter((member) => member.serialNumbers.length > 0);
+
+		for (let offset = 0; offset < machineAssignments.length; offset += 10) {
+			const batch = machineAssignments.slice(offset, offset + 10);
+			const results = await Promise.allSettled(
+				batch.map((member) =>
+					machineRepository.removeUser({
+						apiKey: env.MACHINE_SERVER_API_KEY,
+						serialNumbers: member.serialNumbers,
+						biometricCode: member.membershipCode,
+					}),
+				),
+			);
+			for (let index = 0; index < results.length; index++) {
+				const result = results[index];
+				const member = batch[index];
+				if (result?.status === "rejected" && member) {
+					const reason =
+						result.reason instanceof Error
+							? result.reason.message
+							: "Machine could not confirm member removal.";
+					machineRemovalFailures.push({
+						memberId: member.memberId,
+						machineIds: member.serialNumbers,
+						reason,
+					});
+					console.error("Could not remove deleted member from biometric machine", {
+						gymId,
+						memberId: member.memberId,
+						serialNumbers: member.serialNumbers,
+						error: result.reason,
+					});
+				}
+			}
+		}
+
+		return {
+			deletedCount: members.length,
+			historyRetained: true,
+			machineRemovalFailures,
+		};
 	};
 
 	getPlans = async () => client.plan.findMany({ orderBy: { createdAt: "desc" } });

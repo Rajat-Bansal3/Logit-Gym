@@ -146,6 +146,92 @@ export class MemberService {
 		return { uploadSerialNumbers };
 	}
 
+	private async assignImportedMemberToMachine(
+		gymId: string,
+		memberId: string,
+		serialNumber: string,
+	): Promise<boolean> {
+		const member = await this.memberRepository.findByIdAndGym(memberId, gymId);
+		if (!member || member.isDeleted) {
+			throw new MemberError(MemberErrorCode.NOT_FOUND, "Member not found");
+		}
+
+		const [machine] = await this.machineRepository.getMachines(gymId, [serialNumber]);
+		if (!machine) {
+			throw new MemberError(MemberErrorCode.NOT_FOUND, "Machine is not registered to this gym");
+		}
+
+		const enrollment = await this.prepareMachineEnrollment({
+			gymId,
+			memberName: member.name,
+			biometricCode: member.membershipCode,
+			serialNumbers: [serialNumber],
+			knownMember: member,
+		});
+		const didUploadUser = enrollment.uploadSerialNumbers.length > 0;
+		if (didUploadUser) {
+			await this.machineRepository.addUser({
+				apiKey: env.MACHINE_SERVER_API_KEY,
+				biometricCode: member.membershipCode,
+				memberName: member.name,
+				serialNumbers: [serialNumber],
+				IsBioPasswordUpload: false,
+				IsCardUpload: false,
+				IsFaceUpload: false,
+				IsFPUpload: false,
+				cardNumber: undefined,
+			});
+		}
+
+		const membership = member.currentMembership;
+		const membershipIsCurrent =
+			membership?.isActive === true &&
+			!membership.isDeleted &&
+			!membership.isPaused &&
+			membership.endDate !== null &&
+			membership.endDate > new Date();
+		const expirationDate =
+			membershipIsCurrent && membership?.endDate
+				? membership.endDate
+				: new Date(Date.now() - 86_400_000);
+
+		try {
+			const expirationWasSet = await this.machineRepository.setUserExpiration({
+				apiKey: env.MACHINE_SERVER_API_KEY,
+				biometricCode: member.membershipCode,
+				expirationDate,
+				serialNumbers: [serialNumber],
+			});
+			if (!expirationWasSet) {
+				throw new MemberError(
+					MemberErrorCode.BAD_REQUEST,
+					"Device did not accept the member's access expiry date.",
+				);
+			}
+
+			await this.memberRepository.createMemberMachines([machine.id], member.id);
+			return !membershipIsCurrent;
+		} catch (error) {
+			if (didUploadUser) {
+				try {
+					await this.machineRepository.removeUser({
+						apiKey: env.MACHINE_SERVER_API_KEY,
+						serialNumbers: [serialNumber],
+						biometricCode: member.membershipCode,
+					});
+				} catch (cleanupError) {
+					this.logger.error("Could not remove a partially uploaded member from a machine", {
+						gymId,
+						memberId,
+						serialNumber,
+						error: cleanupError,
+					});
+				}
+			}
+			throw error;
+		}
+	}
+
 	async getNextMemberNumber(
 		gymId: string,
 		user: AuthenticatedUser,
@@ -623,18 +709,27 @@ export class MemberService {
 	): Promise<BaseResponse<{ type: CheckInType; timestamp: Date }>> {
 		const member = await this.memberRepository.getMemberDashboard(user.memberId!);
 
-		if (!member || !member) {
+		if (!member) {
 			throw new MemberError(MemberErrorCode.BAD_REQUEST, "member not found");
 		}
 		if (member.isDeleted === true) {
-			return {
-				message: `member is deleted`,
-				success: true,
-			};
+			throw new MemberError(MemberErrorCode.FORBIDDEN, "This member account has been deleted.");
 		}
 
 		if (member.gym.hash !== data.gym_hash) {
 			throw new MemberError(MemberErrorCode.UNAUTHORIZED, "member not from this gym");
+		}
+		const membership = member.currentMembership;
+		if (
+			!membership?.isActive ||
+			membership.isDeleted ||
+			membership.isPaused ||
+			(membership.endDate !== null && membership.endDate <= new Date())
+		) {
+			throw new MemberError(
+				MemberErrorCode.FORBIDDEN,
+				"An active membership is required to check in.",
+			);
 		}
 		const log = await this.memberRepository.markAttendance(member, data.day);
 
@@ -1246,6 +1341,11 @@ export class MemberService {
 		BaseResponse<{
 			count: number;
 			failed: { row: number; reason: string }[];
+			machineAssigned: number;
+			machineUnassigned: number;
+			machineAccessPending: number;
+			machineFailures: { row: number; machineId: string; reason: string }[];
+			unmatchedMachineIds: { row: number; machineId: string }[];
 		}>
 	> {
 		this.logger.debug("bulkOnboardMembers: starting", {
@@ -1293,7 +1393,7 @@ export class MemberService {
 
 			if (row.PhoneNumber && existingPhoneSet.has(row.PhoneNumber.toString())) {
 				failed.push({
-					row: i + 1,
+					row: i + 2,
 					reason: `Phone ${row.PhoneNumber} already exists`,
 				});
 				continue;
@@ -1301,7 +1401,7 @@ export class MemberService {
 
 			if (row.Email && existingEmailSet.has(row.Email)) {
 				failed.push({
-					row: i + 1,
+					row: i + 2,
 					reason: `Email ${row.Email} already exists`,
 				});
 				continue;
@@ -1313,6 +1413,7 @@ export class MemberService {
 
 			valid.push({
 				membershipCode,
+				rowNumber: i + 2,
 				data: {
 					EmployeeCode: row.EmployeeCode,
 					EmployeeName: row.EmployeeName,
@@ -1325,11 +1426,112 @@ export class MemberService {
 					...(row.DOB && { DOB: row.DOB }),
 					...(row.Weight && { Weight: row.Weight }),
 					...(row.Height && { Height: row.Height }),
+					...(row.MachineID && { MachineID: row.MachineID }),
 				},
 			});
 		}
 
-		await this.bulkRepository.BulkUploadMembersExcel(gymId, valid, gym.owner.username);
+		const insertedMembers = await this.bulkRepository.BulkUploadMembersExcel(
+			gymId,
+			valid,
+			gym.owner.username,
+		);
+
+		const memberIdByCode = new Map(
+			insertedMembers.map((member) => [member.membershipCode, member.id]),
+		);
+		const requestedSerialNumbers = [
+			...new Set(
+				valid.flatMap((member) =>
+					(member.data.MachineID ?? "")
+						.split(",")
+						.map((serialNumber) => serialNumber.trim())
+						.filter(Boolean),
+				),
+			),
+		];
+		let registeredSerialNumbers = new Set<string>();
+		let machineLookupFailure: string | null = null;
+		if (requestedSerialNumbers.length > 0) {
+			try {
+				const registeredMachines = await this.machineRepository.getMachines(
+					gymId,
+					requestedSerialNumbers,
+				);
+				registeredSerialNumbers = new Set(
+					registeredMachines.map((machine) => machine.serialNumber),
+				);
+			} catch (error) {
+				machineLookupFailure =
+					error instanceof Error ? error.message : "Machine registration lookup failed.";
+				this.logger.error("Could not match imported machine IDs to registered machines", {
+					gymId,
+					error,
+				});
+			}
+		}
+		const machineFailures: { row: number; machineId: string; reason: string }[] = [];
+		const unmatchedMachineIds: { row: number; machineId: string }[] = [];
+		const rowsWithAssignments = new Set<number>();
+		let machineAssigned = 0;
+		let machineAccessPending = 0;
+
+		for (const member of valid) {
+			const memberId = memberIdByCode.get(member.membershipCode);
+			if (!memberId) {
+				throw new Error(
+					`Created member ${member.membershipCode} could not be matched to its database record.`,
+				);
+			}
+			const serialNumbers = [
+				...new Set(
+					(member.data.MachineID ?? "")
+						.split(",")
+						.map((serialNumber) => serialNumber.trim())
+						.filter(Boolean),
+				),
+			];
+
+			for (const serialNumber of serialNumbers) {
+				if (machineLookupFailure) {
+					machineFailures.push({
+						row: member.rowNumber,
+						machineId: serialNumber,
+						reason: machineLookupFailure,
+					});
+					continue;
+				}
+				if (!registeredSerialNumbers.has(serialNumber)) {
+					unmatchedMachineIds.push({ row: member.rowNumber, machineId: serialNumber });
+					continue;
+				}
+
+				try {
+					const accessPending = await this.assignImportedMemberToMachine(
+						gymId,
+						memberId,
+						serialNumber,
+					);
+					machineAssigned++;
+					if (accessPending) {
+						machineAccessPending++;
+					}
+					rowsWithAssignments.add(member.rowNumber);
+				} catch (error) {
+					this.logger.error("Bulk import machine assignment failed", {
+						gymId,
+						memberId,
+						serialNumber,
+						error,
+					});
+					machineFailures.push({
+						row: member.rowNumber,
+						machineId: serialNumber,
+						reason: error instanceof Error ? error.message : "Machine upload failed.",
+					});
+				}
+			}
+		}
 
 		console.log(
 			`✅ bulkOnboardExcelMembers: inserted=${valid.length} failed=${failed.length} gymId=${gymId}`,
@@ -1341,7 +1543,15 @@ export class MemberService {
 		return {
 			message: "Bulk upload completed",
 			success: true,
-			data: { count: valid.length, failed },
+			data: {
+				count: valid.length,
+				failed,
+				machineAssigned,
+				machineUnassigned: valid.length - rowsWithAssignments.size,
+				machineAccessPending,
+				machineFailures,
+				unmatchedMachineIds,
+			},
 		};
 	}
 
