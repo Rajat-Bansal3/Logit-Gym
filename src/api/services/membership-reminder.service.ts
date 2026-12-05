@@ -5,12 +5,13 @@ import {
 	addIndiaCalendarDays,
 	indiaDateParts,
 	indiaDayBounds,
+	normalizeHalfHourScheduleTime,
 } from "../../shared/utils/india-time";
 import { appLogger } from "../../shared/utils/logger";
 import { client } from "../../shared/utils/prisma";
 import { WhatsAppService } from "./whatsapp.service";
 
-const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+const TIME_PATTERN = /^([01]\d|2[0-3]):(?:00|30)$/;
 const MAX_REMINDER_STEPS = 10;
 const MAX_REMINDER_OFFSET_DAYS = 365;
 const SEND_BATCH_SIZE = 100;
@@ -72,7 +73,7 @@ export class MembershipReminderService {
 	) {
 		await this.assertOwnerGym(gymId, ownerId);
 		if (!TIME_PATTERN.test(input.sendTime)) {
-			throw new AppError("Choose a valid send time.", 400);
+			throw new AppError("Choose a send time on a 30-minute slot, such as 09:00 or 09:30.", 400);
 		}
 		if (input.steps.length > MAX_REMINDER_STEPS) {
 			throw new AppError(`Configure no more than ${MAX_REMINDER_STEPS} reminders.`, 400);
@@ -216,7 +217,13 @@ export class MembershipReminderService {
 		}
 		const local = indiaDateParts(now);
 		const schedules = await client.membershipReminderAutomation.findMany({
-			where: { enabled: true, sendTime: { lte: local.time } },
+			where: {
+				enabled: true,
+				OR: [
+					{ sendTime: { lte: local.time } },
+					...(local.time === "23:30" ? [{ sendTime: { gt: local.time } }] : []),
+				],
+			},
 			include: {
 				gym: {
 					select: {
@@ -234,7 +241,11 @@ export class MembershipReminderService {
 		});
 
 		for (const schedule of schedules) {
-			if (schedule.gym.isDeleted || !schedule.gym.whatsappWallet?.enabled) {
+			if (
+				local.time < normalizeHalfHourScheduleTime(schedule.sendTime) ||
+				schedule.gym.isDeleted ||
+				!schedule.gym.whatsappWallet?.enabled
+			) {
 				continue;
 			}
 			for (const step of schedule.steps) {

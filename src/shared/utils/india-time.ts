@@ -8,6 +8,25 @@ export type IndiaDateParts = {
 	time: string;
 };
 
+export function normalizeHalfHourScheduleTime(value: string): string {
+	const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+	if (!match) {
+		return "09:00";
+	}
+	const hour = Number(match[1]);
+	const minute = Number(match[2]);
+	if (minute === 0 || minute === 30) {
+		return value;
+	}
+	if (minute < 30) {
+		return `${match[1]}:30`;
+	}
+	if (hour === 23) {
+		return "23:30";
+	}
+	return `${String(hour + 1).padStart(2, "0")}:00`;
+}
+
 export function indiaDateParts(date: Date): IndiaDateParts {
 	const parts = new Intl.DateTimeFormat("en-US", {
 		timeZone: INDIA_TIME_ZONE,

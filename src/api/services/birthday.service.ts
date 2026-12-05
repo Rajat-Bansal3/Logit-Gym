@@ -1,13 +1,13 @@
 import { Prisma } from "../../generated/client";
 import { WhatsAppTemplateCategory } from "../../generated/enums";
 import { AppError } from "../../shared/errors/app-errors";
-import { indiaDateParts } from "../../shared/utils/india-time";
+import { indiaDateParts, normalizeHalfHourScheduleTime } from "../../shared/utils/india-time";
 import { appLogger } from "../../shared/utils/logger";
 import { client } from "../../shared/utils/prisma";
 import { freeUtilityMessagesRemaining, WhatsAppService } from "./whatsapp.service";
 
 const BIRTHDAY_TEMPLATE_PATTERN = /^birthday/i;
-const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+const TIME_PATTERN = /^([01]\d|2[0-3]):(?:00|30)$/;
 
 export class BirthdayService {
 	private readonly whatsAppService = new WhatsAppService();
@@ -121,7 +121,7 @@ export class BirthdayService {
 	) {
 		await this.assertOwnerGym(gymId, ownerId);
 		if (!TIME_PATTERN.test(input.sendTime)) {
-			throw new AppError("Choose a valid send time.", 400);
+			throw new AppError("Choose a send time on a 30-minute slot, such as 09:00 or 09:30.", 400);
 		}
 		if (input.enabled && !input.templateId) {
 			throw new AppError("Choose an approved birthday template to enable automation.", 400);
@@ -192,7 +192,7 @@ export class BirthdayService {
 				!template.providerApproved ||
 				!template.isVisible ||
 				!BIRTHDAY_TEMPLATE_PATTERN.test(template.name) ||
-				local.time < schedule.sendTime
+				local.time < normalizeHalfHourScheduleTime(schedule.sendTime)
 			) {
 				continue;
 			}
@@ -203,7 +203,22 @@ export class BirthdayService {
 				Number(local.month),
 				Number(local.day),
 			);
-			if (eligibleMembers.length === 0) {
+			const idempotencyKey = (memberId: string) =>
+				`birthday:${local.year}-${local.month}-${local.day}:${memberId}`;
+			const existingMessages = await client.whatsAppMessage.findMany({
+				where: {
+					gymId: gym.id,
+					idempotencyKey: {
+						in: eligibleMembers.map((member) => idempotencyKey(member.id)),
+					},
+				},
+				select: { idempotencyKey: true },
+			});
+			const completedKeys = new Set(existingMessages.map((message) => message.idempotencyKey));
+			const pendingMembers = eligibleMembers.filter(
+				(member) => !completedKeys.has(idempotencyKey(member.id)),
+			);
+			if (pendingMembers.length === 0) {
 				continue;
 			}
 
@@ -215,7 +230,7 @@ export class BirthdayService {
 				template.category === WhatsAppTemplateCategory.UTILITY
 					? freeUtilityMessagesRemaining(gym.whatsappWallet)
 					: 0;
-			const paidMessages = Math.max(0, eligibleMembers.length - freeMessagesRemaining);
+			const paidMessages = Math.max(0, pendingMembers.length - freeMessagesRemaining);
 			const requiredBalance = messagePrice * paidMessages;
 			if (gym.whatsappWallet.balancePaise < requiredBalance) {
 				try {
@@ -234,14 +249,14 @@ export class BirthdayService {
 				continue;
 			}
 
-			for (const member of eligibleMembers) {
+			for (const member of pendingMembers) {
 				try {
 					const result = await this.whatsAppService.sendMessage(
 						gym.id,
 						gym.ownerId,
 						member.id,
 						template.id,
-						`birthday:${local.year}-${local.month}-${local.day}:${member.id}`,
+						idempotencyKey(member.id),
 					);
 					if (!["SENT", "QUEUED", "DELIVERED", "READ"].includes(result.status)) {
 						appLogger.warn("Automatic birthday WhatsApp message was not sent", {
@@ -250,7 +265,9 @@ export class BirthdayService {
 							status: result.status,
 							failureMessage: result.failureMessage,
 						});
-						break;
+						if (result.status === "UNKNOWN" || result.failureCode === "OMNI_RATE_LIMITED") {
+							break;
+						}
 					}
 				} catch (error) {
 					appLogger.error("Automatic birthday WhatsApp message failed", {

@@ -93,7 +93,13 @@ function defaultTemplateVariableNames(templateName: string, count: number): stri
 	if (templateName.toLowerCase() === "fee_reminder" && count <= 3) {
 		return ["member_name", "gym_name", "expiry_date"].slice(0, count);
 	}
-	return [];
+	return birthdayTemplateVariableNames(templateName, count) ?? [];
+}
+
+function birthdayTemplateVariableNames(templateName: string, count: number): string[] | null {
+	return templateName.trim().toLowerCase().startsWith("birthday") && count === 2
+		? ["member_name", "gym_name"]
+		: null;
 }
 
 const SUPPORTED_TEMPLATE_VARIABLE_NAMES = new Set([
@@ -128,7 +134,10 @@ function resolveTemplateVariableNames(
 		);
 	}
 	let resolvedNames = configuredNames;
-	if (configuredNames.length !== placeholderCount) {
+	const birthdayDefaults = birthdayTemplateVariableNames(templateName, placeholderCount);
+	if (birthdayDefaults) {
+		resolvedNames = birthdayDefaults;
+	} else if (configuredNames.length !== placeholderCount) {
 		const inferredNames = defaultTemplateVariableNames(templateName, placeholderCount);
 		if (inferredNames.length === placeholderCount) {
 			resolvedNames = inferredNames;
@@ -360,9 +369,11 @@ export class WhatsAppService {
 		const configuredNames =
 			existing && Array.isArray(existing.variableNames) ? existing.variableNames.map(String) : [];
 		const placeholderCount = new Set(templateBodyPlaceholderIndexes(components)).size;
+		const birthdayDefaults = birthdayTemplateVariableNames(item.name, placeholderCount);
 		const inferredNames = defaultTemplateVariableNames(item.name, placeholderCount);
 		const variableNames =
-			configuredNames.length === placeholderCount ? configuredNames : inferredNames;
+			birthdayDefaults ??
+			(configuredNames.length === placeholderCount ? configuredNames : inferredNames);
 		return client.whatsAppTemplate.upsert({
 			where: {
 				externalTemplateKey_language: {
@@ -394,6 +405,7 @@ export class WhatsAppService {
 				providerRejectionReason: item.rejectionReason ?? null,
 				providerComponents: components as Prisma.InputJsonValue,
 				...(bodyText && { previewText: bodyText }),
+				...(birthdayDefaults && { variableNames: birthdayDefaults }),
 				...(!canShowToOwners && { isVisible: false }),
 			},
 		});
@@ -417,13 +429,13 @@ export class WhatsAppService {
 		const created = await provider.createTemplate(providerInput, input.idempotencyKey);
 		const status = (created.status ?? "PENDING").toUpperCase();
 		const bodyText = templateBodyText(input.components);
+		const placeholderCount = new Set(templateBodyPlaceholderIndexes(input.components)).size;
+		const birthdayDefaults = birthdayTemplateVariableNames(input.name, placeholderCount);
 		const variableNames =
-			input.variableNames.length > 0
+			birthdayDefaults ??
+			(input.variableNames.length > 0
 				? input.variableNames
-				: defaultTemplateVariableNames(
-						input.name,
-						new Set(templateBodyPlaceholderIndexes(input.components)).size,
-					);
+				: defaultTemplateVariableNames(input.name, placeholderCount));
 		return client.whatsAppTemplate.upsert({
 			where: {
 				externalTemplateKey_language: {
@@ -493,11 +505,18 @@ export class WhatsAppService {
 			});
 		}
 		const bodyText = components ? templateBodyText(components) : "";
+		const mappingComponents = components ?? storedTemplateComponents(template.providerComponents);
+		const mappingPlaceholderCount = new Set(templateBodyPlaceholderIndexes(mappingComponents)).size;
+		const birthdayDefaults = birthdayTemplateVariableNames(
+			template.externalTemplateKey,
+			mappingPlaceholderCount,
+		);
 		return client.whatsAppTemplate.update({
 			where: { id },
 			data: {
 				...(category && { category }),
-				...(input.variableNames && { variableNames: input.variableNames }),
+				...(birthdayDefaults && { variableNames: birthdayDefaults }),
+				...(!birthdayDefaults && input.variableNames && { variableNames: input.variableNames }),
 				...(input.previewText && { previewText: input.previewText }),
 				...(components && {
 					providerComponents: components as Prisma.InputJsonValue,

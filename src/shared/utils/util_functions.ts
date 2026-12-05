@@ -25,7 +25,7 @@ export function catchAsync<T extends Request, U extends Response, V extends Next
 
 export function computeMembershipEndDate(start: Date, days: number): Date {
 	const end = new Date(start);
-	end.setDate(end.getDate() + days);
+	end.setUTCDate(end.getUTCDate() + days);
 	return end;
 }
 

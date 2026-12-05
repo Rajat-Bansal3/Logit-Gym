@@ -18,6 +18,7 @@ import { NotificationService } from "./notification.service";
  * - Subscription (owner) lifecycle: daily at 09:00.
  * - Membership (member) lifecycle: daily at 09:15.
  * - Machine add-on lifecycle: daily at 09:30.
+ * - Birthday and fee reminder WhatsApp jobs: every 30 minutes.
  */
 export function startNotificationScheduler(): void {
 	const notifications = new NotificationService();
@@ -44,7 +45,7 @@ export function startNotificationScheduler(): void {
 	);
 
 	cron.schedule(
-		"* * * * *",
+		"*/30 * * * *",
 		async () => {
 			try {
 				await birthdays.sendDueBirthdays();
@@ -56,7 +57,7 @@ export function startNotificationScheduler(): void {
 	);
 
 	cron.schedule(
-		"* * * * *",
+		"*/30 * * * *",
 		async () => {
 			try {
 				await membershipReminders.sendDueReminders();
@@ -99,7 +100,7 @@ export function startNotificationScheduler(): void {
 		}
 	});
 
-	appLogger.info("Notification and birthday schedulers started");
+	appLogger.info("Notification, birthday, and fee reminder schedulers started");
 }
 
 /*

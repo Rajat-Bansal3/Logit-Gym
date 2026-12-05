@@ -11,7 +11,7 @@ const pageSchema = z.object({
 });
 const saveSchema = z.object({
 	enabled: z.boolean(),
-	sendTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+	sendTime: z.string().regex(/^([01]\d|2[0-3]):(?:00|30)$/),
 	steps: z
 		.array(
 			z.object({
