@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { catchAsync } from "../../../shared/utils/util_functions";
 import { birthdayController } from "../../controller/birthday.controller";
+import { membershipReminderController } from "../../controller/membership-reminder.controller";
 import { whatsAppController } from "../../controller/whatsapp.controller";
 import { authMiddleware } from "../../middleware/auth.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
@@ -23,6 +24,24 @@ router.patch(
 	authMiddleware,
 	roleMiddleware("OWNER"),
 	catchAsync(birthdayController.saveAutomation),
+);
+router.get(
+	"/:gymId/whatsapp/fee-reminders/automation",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(membershipReminderController.getAutomation),
+);
+router.put(
+	"/:gymId/whatsapp/fee-reminders/automation",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(membershipReminderController.saveAutomation),
+);
+router.get(
+	"/:gymId/whatsapp/fee-reminders/members",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(membershipReminderController.getMembers),
 );
 router.get(
 	"/:gymId/whatsapp",
@@ -53,6 +72,12 @@ router.get(
 	authMiddleware,
 	roleMiddleware("OWNER"),
 	catchAsync(whatsAppController.getHistory),
+);
+router.get(
+	"/:gymId/whatsapp/wallet/history",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(whatsAppController.getWalletHistory),
 );
 router.post(
 	"/:gymId/whatsapp/messages/quote",

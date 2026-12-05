@@ -1,32 +1,13 @@
 import { Prisma } from "../../generated/client";
 import { WhatsAppTemplateCategory } from "../../generated/enums";
 import { AppError } from "../../shared/errors/app-errors";
+import { indiaDateParts } from "../../shared/utils/india-time";
 import { appLogger } from "../../shared/utils/logger";
 import { client } from "../../shared/utils/prisma";
 import { freeUtilityMessagesRemaining, WhatsAppService } from "./whatsapp.service";
 
 const BIRTHDAY_TEMPLATE_PATTERN = /^birthday/i;
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
-const TIME_ZONE = "Asia/Kolkata";
-
-function localDateParts(date: Date) {
-	const parts = new Intl.DateTimeFormat("en-US", {
-		timeZone: TIME_ZONE,
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-	}).formatToParts(date);
-	const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-	return {
-		year: values.year,
-		month: values.month,
-		day: values.day,
-		time: `${values.hour}:${values.minute}`,
-	};
-}
 
 export class BirthdayService {
 	private readonly whatsAppService = new WhatsAppService();
@@ -105,7 +86,7 @@ export class BirthdayService {
 			template?.category === WhatsAppTemplateCategory.UTILITY
 				? (settings?.utilityPricePerMessagePaise ?? 25)
 				: (settings?.marketingPricePerMessagePaise ?? 100);
-		const local = localDateParts(new Date());
+		const local = indiaDateParts(new Date());
 		const todaysBirthdayCount =
 			automation?.enabled === true && template
 				? (
@@ -183,7 +164,7 @@ export class BirthdayService {
 		if (!this.whatsAppService.providerConfigured) {
 			return;
 		}
-		const local = localDateParts(now);
+		const local = indiaDateParts(now);
 		const schedules = await client.birthdayAutomation.findMany({
 			where: { enabled: true },
 			include: {

@@ -42,6 +42,7 @@ const messageInclude = {
 const memberSelect = {
 	id: true,
 	name: true,
+	membershipCode: true,
 	phone: true,
 	status: true,
 	currentMembership: { select: { endDate: true, isPaused: true } },
@@ -61,6 +62,7 @@ function serializeMember(member: WhatsAppMemberRecord) {
 	return {
 		id: member.id,
 		name: member.name,
+		membershipCode: member.membershipCode,
 		phone: member.phone,
 		status: member.status,
 		membershipEndDate: member.currentMembership?.endDate,
@@ -1104,6 +1106,31 @@ export class WhatsAppService {
 			include: messageInclude,
 		});
 		return rows.map(serializeMessage);
+	}
+
+	async listWalletHistory(gymId: string, ownerId: string, page: number, limit: number) {
+		await this.assertOwnerGym(gymId, ownerId);
+		const wallet = await this.ensureWallet(gymId);
+		const where = { walletId: wallet.id };
+		const [transactions, total] = await Promise.all([
+			client.whatsAppWalletLedger.findMany({
+				where,
+				orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+				skip: (page - 1) * limit,
+				take: limit,
+				select: {
+					id: true,
+					kind: true,
+					amountPaise: true,
+					balanceBefore: true,
+					balanceAfter: true,
+					note: true,
+					createdAt: true,
+				},
+			}),
+			client.whatsAppWalletLedger.count({ where }),
+		]);
+		return { transactions, page, limit, total, hasMore: page * limit < total };
 	}
 
 	async quoteBulk(gymId: string, ownerId: string, memberIds: string[], templateId: string) {

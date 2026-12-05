@@ -134,6 +134,15 @@ export class WhatsAppController {
 			data: await service.listHistory(gymId, ownerId, page, limit),
 		});
 	};
+
+	getWalletHistory = async (req: Request, res: Response) => {
+		const { gymId, ownerId } = ownerContext(req);
+		const { page, limit } = pageSchema.parse(req.query);
+		res.json({
+			success: true,
+			data: await service.listWalletHistory(gymId, ownerId, page, limit),
+		});
+	};
 }
 
 export const whatsAppController = new WhatsAppController();

@@ -8,18 +8,18 @@ datasource db {
 }
 
 model User {
-  id        String   @id @default(cuid())
-  email     String?
-  username  String   @unique
-  password  String
-  referralCode String? @unique
-  role      UserRole
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  gym       Gym[]
-  member    Member?
-  sentReferrals OwnerReferral[] @relation("OwnerReferralSender")
-  receivedReferral OwnerReferral? @relation("OwnerReferralRecipient")
+  id               String          @id @default(cuid())
+  email            String?
+  username         String          @unique
+  password         String
+  referralCode     String?         @unique
+  role             UserRole
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  gym              Gym[]
+  member           Member?
+  sentReferrals    OwnerReferral[] @relation("OwnerReferralSender")
+  receivedReferral OwnerReferral?  @relation("OwnerReferralRecipient")
 
   deviceTokens DeviceToken[]
 
@@ -30,41 +30,42 @@ model User {
 }
 
 model Gym {
-  id                     String                 @id @default(cuid())
-  name                   String
-  address                String
-  hash                   String                 @unique
-  createdAt              DateTime               @default(now())
-  updatedAt              DateTime               @updatedAt
-  isDeleted              Boolean                @default(false)
-  isSuspended            Boolean                @default(false)
-  biometricCounter       Int                    @default(0)
-  startingMembershipCode Int?
-  ownerId                String
-  subscriptionStatus     SubscriptionStatus     @default(TRIALING)
-  currentSubscriptionId  String?                @unique
-  settingsId             String
-  packages               Package[]
-  attendanceLogs         AttendanceLog[]
-  gymMetrics             GymMetrics?
-  gymProfile             GymProfile?
-  gymReports             GymReport[]
-  currentSubscription    Subscription?          @relation("CurrentSubscription", fields: [currentSubscriptionId], references: [id])
-  owner                  User                   @relation(fields: [ownerId], references: [id])
-  settings               Settings               @relation(fields: [settingsId], references: [id])
-  hourlyTraffic          HourlyTraffic[]
-  machines               Machines[]
-  machineAddonPurchases  MachineAddonPurchase[]
-  members                Member[]
-  payments               Payment[]
-  subscriptions          Subscription[]         @relation("GymSubscriptions")
-  transactions           Transaction[]
-  weeklyActivities       WeeklyActivity[]
-  products               Product[]
-  sales                  Sale[]
-  whatsappWallet        WhatsAppWallet?
-  whatsappMessages      WhatsAppMessage[]
-  birthdayAutomation   BirthdayAutomation?
+  id                           String                        @id @default(cuid())
+  name                         String
+  address                      String
+  hash                         String                        @unique
+  createdAt                    DateTime                      @default(now())
+  updatedAt                    DateTime                      @updatedAt
+  isDeleted                    Boolean                       @default(false)
+  isSuspended                  Boolean                       @default(false)
+  biometricCounter             Int                           @default(0)
+  startingMembershipCode       Int?
+  ownerId                      String
+  subscriptionStatus           SubscriptionStatus            @default(TRIALING)
+  currentSubscriptionId        String?                       @unique
+  settingsId                   String
+  packages                     Package[]
+  attendanceLogs               AttendanceLog[]
+  gymMetrics                   GymMetrics?
+  gymProfile                   GymProfile?
+  gymReports                   GymReport[]
+  currentSubscription          Subscription?                 @relation("CurrentSubscription", fields: [currentSubscriptionId], references: [id])
+  owner                        User                          @relation(fields: [ownerId], references: [id])
+  settings                     Settings                      @relation(fields: [settingsId], references: [id])
+  hourlyTraffic                HourlyTraffic[]
+  machines                     Machines[]
+  machineAddonPurchases        MachineAddonPurchase[]
+  members                      Member[]
+  payments                     Payment[]
+  subscriptions                Subscription[]                @relation("GymSubscriptions")
+  transactions                 Transaction[]
+  weeklyActivities             WeeklyActivity[]
+  products                     Product[]
+  sales                        Sale[]
+  whatsappWallet               WhatsAppWallet?
+  whatsappMessages             WhatsAppMessage[]
+  birthdayAutomation           BirthdayAutomation?
+  membershipReminderAutomation MembershipReminderAutomation?
 
   @@unique([isDeleted, ownerId])
   @@map("gyms")
@@ -108,12 +109,12 @@ model MachineAddonPurchase {
 }
 
 model Member {
-  id                  String           @id @default(cuid())
-  userId              String?          @unique
+  id                  String            @id @default(cuid())
+  userId              String?           @unique
   membershipCode      Int
   gymId               String
   name                String
-  username            String           @unique
+  username            String            @unique
   dateOfBirth         DateTime?
   address             String?
   phone               String?
@@ -124,26 +125,26 @@ model Member {
   weight              Float?
   height              Float?
   age                 Int?
-  status              MemberStatus     @default(ACTIVE)
-  isDeleted           Boolean          @default(false)
-  attendanceAggregate Int[]            @default([0, 0, 0, 0, 0, 0, 0])
-  joinDate            DateTime         @default(now())
-  createdAt           DateTime         @default(now())
-  updatedAt           DateTime         @updatedAt
-  currentMembershipId String?          @unique
+  status              MemberStatus      @default(ACTIVE)
+  isDeleted           Boolean           @default(false)
+  attendanceAggregate Int[]             @default([0, 0, 0, 0, 0, 0, 0])
+  joinDate            DateTime          @default(now())
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  currentMembershipId String?           @unique
   attendanceLogs      AttendanceLog[]
   memberMachines      MemberMachine[]
   memberMetrics       MemberMetrics?
-  currentMembership   Membership?      @relation("CurrentMemberPlan", fields: [currentMembershipId], references: [id])
-  gym                 Gym              @relation(fields: [gymId], references: [id])
-  user                User?            @relation(fields: [userId], references: [id])
-  membershipHistory   Membership[]     @relation("MemberToHistory")
+  currentMembership   Membership?       @relation("CurrentMemberPlan", fields: [currentMembershipId], references: [id])
+  gym                 Gym               @relation(fields: [gymId], references: [id])
+  user                User?             @relation(fields: [userId], references: [id])
+  membershipHistory   Membership[]      @relation("MemberToHistory")
   payments            Payment[]
   transactions        Transaction[]
   weeklyActivities    WeeklyActivity[]
   sales               Sale[]
-  whatsappConsent    WhatsAppConsent?
-  whatsappMessages   WhatsAppMessage[]
+  whatsappConsent     WhatsAppConsent?
+  whatsappMessages    WhatsAppMessage[]
 
   @@unique([gymId, membershipCode])
   @@unique([gymId, phone])
@@ -449,18 +450,18 @@ model Subscription {
 }
 
 model SubscriptionInvoice {
-  id               String        @id @default(cuid())
+  id               String              @id @default(cuid())
   subscriptionId   String
   amount           Float
-  status           PaymentStatus @default(PENDING)
+  status           PaymentStatus       @default(PENDING)
   dueDate          DateTime
   paidDate         DateTime?
-  gatewayInvoiceId String?       @unique
-  gatewayPaymentId String?       @unique
+  gatewayInvoiceId String?             @unique
+  gatewayPaymentId String?             @unique
   hostedInvoiceUrl String?
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
-  subscription     Subscription  @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  subscription     Subscription        @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
   refundRequest    AdminRefundRequest?
 
   @@index([subscriptionId])
@@ -667,37 +668,38 @@ enum OwnerReferralStatus {
 }
 
 model WhatsAppGlobalSettings {
-  id                       String   @id @default("global")
-  pricePerMessagePaise     Int?
+  id                            String   @id @default("global")
+  pricePerMessagePaise          Int?
   utilityPricePerMessagePaise   Int      @default(25)
   marketingPricePerMessagePaise Int      @default(100)
-  lowBalanceThresholdPaise Int      @default(2000)
-  providerName             String   @default("UNCONFIGURED")
-  createdAt                DateTime @default(now())
-  updatedAt                DateTime @updatedAt
+  lowBalanceThresholdPaise      Int      @default(2000)
+  providerName                  String   @default("UNCONFIGURED")
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
 
   @@map("whatsapp_global_settings")
 }
 
 model WhatsAppTemplate {
-  id                      String                    @id @default(cuid())
+  id                      String                   @id @default(cuid())
   category                WhatsAppTemplateCategory
   externalTemplateKey     String
   name                    String
   language                String
   previewText             String
-  variableNames           Json                      @default("[]")
-  providerApproved        Boolean                   @default(false)
-  providerTemplateId      String?                   @unique
+  variableNames           Json                     @default("[]")
+  providerApproved        Boolean                  @default(false)
+  providerTemplateId      String?                  @unique
   providerConfigId        String?
-  providerStatus          String                    @default("LOCAL_ONLY")
+  providerStatus          String                   @default("LOCAL_ONLY")
   providerRejectionReason String?
-  providerComponents      Json                      @default("[]")
-  isVisible               Boolean                   @default(true)
-  createdAt               DateTime                  @default(now())
-  updatedAt               DateTime                  @updatedAt
+  providerComponents      Json                     @default("[]")
+  isVisible               Boolean                  @default(true)
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
   messages                WhatsAppMessage[]
-  birthdayAutomations    BirthdayAutomation[]
+  birthdayAutomations     BirthdayAutomation[]
+  membershipReminderRules MembershipReminderRule[]
 
   @@unique([externalTemplateKey, language])
   @@index([isVisible, category])
@@ -706,19 +708,19 @@ model WhatsAppTemplate {
 }
 
 model WhatsAppWallet {
-  id                     String                  @id @default(cuid())
-  gymId                  String                  @unique
-  enabled                Boolean                 @default(false)
-  balancePaise           Int                     @default(0)
-  utilityFreeUsed        Int                     @default(0)
-  utilityFreeReserved    Int                     @default(0)
-  utilityFreeGranted     Int                     @default(0)
-  lowBalanceAlertSent    Boolean                 @default(false)
-  createdAt              DateTime                @default(now())
-  updatedAt              DateTime                @updatedAt
-  gym                    Gym                     @relation(fields: [gymId], references: [id], onDelete: Restrict)
-  ledger                 WhatsAppWalletLedger[]
-  messages               WhatsAppMessage[]
+  id                  String                 @id @default(cuid())
+  gymId               String                 @unique
+  enabled             Boolean                @default(false)
+  balancePaise        Int                    @default(0)
+  utilityFreeUsed     Int                    @default(0)
+  utilityFreeReserved Int                    @default(0)
+  utilityFreeGranted  Int                    @default(0)
+  lowBalanceAlertSent Boolean                @default(false)
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+  gym                 Gym                    @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  ledger              WhatsAppWalletLedger[]
+  messages            WhatsAppMessage[]
 
   @@index([balancePaise])
   @@map("whatsapp_wallets")
@@ -739,43 +741,72 @@ model BirthdayAutomation {
   @@map("birthday_automations")
 }
 
-model WhatsAppWalletLedger {
-  id             String                         @id @default(cuid())
-  walletId       String
-  kind           WhatsAppWalletTransactionKind
-  amountPaise    Int
-  balanceBefore  Int
-  balanceAfter   Int
-  note           String?
-  reference      String?
-  referralId     String?
-  createdAt      DateTime                       @default(now())
-  wallet         WhatsAppWallet                 @relation(fields: [walletId], references: [id], onDelete: Restrict)
-  referral       OwnerReferral?                 @relation(fields: [referralId], references: [id], onDelete: Restrict)
+model MembershipReminderAutomation {
+  id        String                   @id @default(cuid())
+  gymId     String                   @unique
+  enabled   Boolean                  @default(false)
+  sendTime  String                   @default("09:00")
+  createdAt DateTime                 @default(now())
+  updatedAt DateTime                 @updatedAt
+  gym       Gym                      @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  steps     MembershipReminderRule[]
 
+  @@index([enabled, sendTime])
+  @@map("membership_reminder_automations")
+}
+
+model MembershipReminderRule {
+  id           String                       @id @default(cuid())
+  automationId String
+  daysOffset   Int
+  templateId   String?
+  createdAt    DateTime                     @default(now())
+  updatedAt    DateTime                     @updatedAt
+  automation   MembershipReminderAutomation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  template     WhatsAppTemplate?            @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@unique([automationId, daysOffset])
+  @@index([templateId])
+  @@map("membership_reminder_rules")
+}
+
+model WhatsAppWalletLedger {
+  id            String                        @id @default(cuid())
+  walletId      String
+  kind          WhatsAppWalletTransactionKind
+  amountPaise   Int
+  balanceBefore Int
+  balanceAfter  Int
+  note          String?
+  reference     String?
+  referralId    String?
+  createdAt     DateTime                      @default(now())
+  wallet        WhatsAppWallet                @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  referral      OwnerReferral?                @relation(fields: [referralId], references: [id], onDelete: Restrict)
+
+  @@unique([referralId, walletId])
   @@index([walletId, createdAt])
   @@index([reference])
-  @@unique([referralId, walletId])
   @@map("whatsapp_wallet_ledger")
 }
 
 model OwnerReferral {
-  id                  String               @id @default(cuid())
-  code                String
-  referrerUserId      String
-  referredUserId      String               @unique
-  status              OwnerReferralStatus  @default(IN_PROGRESS)
-  rewardAmountPaise   Int                  @default(10000)
-  referredAt          DateTime             @default(now())
-  expiresAt           DateTime
-  gymSetupAt          DateTime?
-  planPurchasedAt     DateTime?
-  completedAt         DateTime?
-  referrerRewardedAt  DateTime?
-  referredRewardedAt  DateTime?
-  referrer            User                 @relation("OwnerReferralSender", fields: [referrerUserId], references: [id], onDelete: Restrict)
-  referredUser        User                 @relation("OwnerReferralRecipient", fields: [referredUserId], references: [id], onDelete: Restrict)
-  walletLedger        WhatsAppWalletLedger[]
+  id                 String                 @id @default(cuid())
+  code               String
+  referrerUserId     String
+  referredUserId     String                 @unique
+  status             OwnerReferralStatus    @default(IN_PROGRESS)
+  rewardAmountPaise  Int                    @default(10000)
+  referredAt         DateTime               @default(now())
+  expiresAt          DateTime
+  gymSetupAt         DateTime?
+  planPurchasedAt    DateTime?
+  completedAt        DateTime?
+  referrerRewardedAt DateTime?
+  referredRewardedAt DateTime?
+  referrer           User                   @relation("OwnerReferralSender", fields: [referrerUserId], references: [id], onDelete: Restrict)
+  referredUser       User                   @relation("OwnerReferralRecipient", fields: [referredUserId], references: [id], onDelete: Restrict)
+  walletLedger       WhatsAppWalletLedger[]
 
   @@index([referrerUserId, referredAt])
   @@index([status, expiresAt])
@@ -783,54 +814,54 @@ model OwnerReferral {
 }
 
 model WhatsAppConsent {
-  id                 String   @id @default(cuid())
-  memberId           String   @unique
-  utilityOptIn       Boolean  @default(false)
-  marketingOptIn     Boolean  @default(false)
-  utilityOptedInAt   DateTime?
-  marketingOptedInAt DateTime?
-  utilityOptedOutAt  DateTime?
+  id                  String    @id @default(cuid())
+  memberId            String    @unique
+  utilityOptIn        Boolean   @default(false)
+  marketingOptIn      Boolean   @default(false)
+  utilityOptedInAt    DateTime?
+  marketingOptedInAt  DateTime?
+  utilityOptedOutAt   DateTime?
   marketingOptedOutAt DateTime?
-  recordedBy         String?
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
-  member             Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  recordedBy          String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  member              Member    @relation(fields: [memberId], references: [id], onDelete: Cascade)
 
   @@map("whatsapp_consents")
 }
 
 model WhatsAppMessage {
-  id                    String                    @id @default(cuid())
-  gymId                 String
-  walletId              String
-  memberId              String?
-  memberIdSnapshot      String
-  templateId            String?
-  templateKeySnapshot   String
-  idempotencyKey        String
-  recipientName         String
-  recipientPhone        String
-  category              WhatsAppTemplateCategory
-  provider              String
-  status                WhatsAppMessageStatus     @default(PENDING)
-  sentAt                DateTime?
-  deliveredAt           DateTime?
-  providerStatusAt      DateTime?
-  failureReason         String?
-  failureCode           String?
-  providerMessageId     String?
-  isFree                Boolean                   @default(false)
-  freeQuotaFinalized    Boolean                   @default(false)
-  chargePaise           Int                       @default(0)
-  refundedPaise         Int                       @default(0)
-  balanceBefore         Int
-  balanceAfter          Int
-  createdAt             DateTime                  @default(now())
-  updatedAt             DateTime                  @updatedAt
-  gym                   Gym                       @relation(fields: [gymId], references: [id], onDelete: Restrict)
-  wallet                WhatsAppWallet            @relation(fields: [walletId], references: [id], onDelete: Restrict)
-  member                Member?                   @relation(fields: [memberId], references: [id], onDelete: SetNull)
-  template              WhatsAppTemplate?         @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  id                  String                   @id @default(cuid())
+  gymId               String
+  walletId            String
+  memberId            String?
+  memberIdSnapshot    String
+  templateId          String?
+  templateKeySnapshot String
+  idempotencyKey      String
+  recipientName       String
+  recipientPhone      String
+  category            WhatsAppTemplateCategory
+  provider            String
+  status              WhatsAppMessageStatus    @default(PENDING)
+  sentAt              DateTime?
+  deliveredAt         DateTime?
+  providerStatusAt    DateTime?
+  failureReason       String?
+  failureCode         String?
+  providerMessageId   String?
+  isFree              Boolean                  @default(false)
+  freeQuotaFinalized  Boolean                  @default(false)
+  chargePaise         Int                      @default(0)
+  refundedPaise       Int                      @default(0)
+  balanceBefore       Int
+  balanceAfter        Int
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+  gym                 Gym                      @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  wallet              WhatsAppWallet           @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  member              Member?                  @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  template            WhatsAppTemplate?        @relation(fields: [templateId], references: [id], onDelete: SetNull)
 
   @@unique([gymId, idempotencyKey])
   @@index([gymId, createdAt])

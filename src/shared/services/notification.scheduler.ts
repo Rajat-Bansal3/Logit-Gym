@@ -1,5 +1,6 @@
 import cron from "node-cron";
 import { BirthdayService } from "../../api/services/birthday.service";
+import { MembershipReminderService } from "../../api/services/membership-reminder.service";
 import { WhatsAppService } from "../../api/services/whatsapp.service";
 import { appLogger } from "../../shared/utils/logger";
 import { NotificationService } from "./notification.service";
@@ -21,6 +22,7 @@ import { NotificationService } from "./notification.service";
 export function startNotificationScheduler(): void {
 	const notifications = new NotificationService();
 	const birthdays = new BirthdayService();
+	const membershipReminders = new MembershipReminderService();
 	const whatsApp = new WhatsAppService();
 	void whatsApp.ensureOmniWebhook().catch((error) => {
 		appLogger.error("Omni WhatsApp webhook setup failed", {
@@ -48,6 +50,18 @@ export function startNotificationScheduler(): void {
 				await birthdays.sendDueBirthdays();
 			} catch (error) {
 				appLogger.error("birthday WhatsApp job failed", { error });
+			}
+		},
+		{ noOverlap: true },
+	);
+
+	cron.schedule(
+		"* * * * *",
+		async () => {
+			try {
+				await membershipReminders.sendDueReminders();
+			} catch (error) {
+				appLogger.error("membership reminder WhatsApp job failed", { error });
 			}
 		},
 		{ noOverlap: true },
