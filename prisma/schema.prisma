@@ -92,7 +92,7 @@ model MachineAddonPurchase {
   id                       String    @id @default(cuid())
   gymId                    String
   status                   String    @default("PENDING")
-  amount                   Int       @default(119900)
+  amount                   Int       @default(1000)
   currency                 String    @default("INR")
   razorpayPaymentLinkId    String?   @unique
   razorpayPaymentId        String?   @unique

@@ -93,7 +93,7 @@ export class MachineRepository {
 					if (!available) {
 						throw new GymError(
 							GymErrorCode.BAD_REQUEST,
-							"One machine is included. Add another machine add-on for ₹1,199 per year before connecting this device.",
+							"One machine is included. Add another machine add-on for ₹10 per year before connecting this device.",
 						);
 					}
 					machineAddonPurchaseId = available.id;

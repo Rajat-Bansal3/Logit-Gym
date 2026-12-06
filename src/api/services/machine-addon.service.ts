@@ -4,7 +4,7 @@ import { appLogger } from "../../shared/utils/logger";
 import { client } from "../../shared/utils/prisma";
 import { razorpay } from "../../shared/utils/rzp";
 
-const ADDON_AMOUNT_MINOR = 119900;
+const ADDON_AMOUNT_MINOR = 1000;
 const PAYMENT_LINK_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 export class MachineAddonService {
@@ -24,7 +24,7 @@ export class MachineAddonService {
 		if (addon.status !== "ACTIVE" || !addon.expiresAt || addon.expiresAt <= new Date()) {
 			throw new GymError(
 				GymErrorCode.FORBIDDEN,
-				`The add-on for machine ${machine.name} has expired. Renew its ₹1,199/year add-on to restore member access and attendance sync. Attendance from this machine is not synced while expired.`,
+				`The add-on for machine ${machine.name} has expired. Renew its ₹10/year add-on to restore member access and attendance sync. Attendance from this machine is not synced while expired.`,
 			);
 		}
 	}

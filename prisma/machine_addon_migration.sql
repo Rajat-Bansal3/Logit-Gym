@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS "machine_addon_purchases" (
   "id" TEXT NOT NULL,
   "gymId" TEXT NOT NULL,
   "status" TEXT NOT NULL DEFAULT 'PENDING',
-  "amount" INTEGER NOT NULL DEFAULT 119900,
+  "amount" INTEGER NOT NULL DEFAULT 1000,
   "currency" TEXT NOT NULL DEFAULT 'INR',
   "razorpayPaymentLinkId" TEXT,
   "razorpayPaymentId" TEXT,

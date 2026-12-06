@@ -152,7 +152,7 @@ export class NotificationService {
 					type: "machine_addon_expired",
 					targetKey,
 					title: "Machine add-on expired",
-					body: `${purchase.machine.name} is offline for member access and attendance sync until its add-on is renewed. Attendance during expiry may be lost. Renew for ₹1,199/year in Connected Devices.`,
+					body: `${purchase.machine.name} is offline for member access and attendance sync until its add-on is renewed. Attendance during expiry may be lost. Renew for ₹10/year in Connected Devices.`,
 				});
 			} else if ([7, 3, 1, 0].includes(daysLeft)) {
 				const when = daysLeft === 0 ? "today" : `in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`;
@@ -160,7 +160,7 @@ export class NotificationService {
 					type: `machine_addon_expiring_${daysLeft}`,
 					targetKey,
 					title: "Machine add-on expiring",
-					body: `${purchase.machine.name} add-on expires ${when}. Renew for ₹1,199/year in Connected Devices to keep member access and attendance sync active.`,
+					body: `${purchase.machine.name} add-on expires ${when}. Renew for ₹10/year in Connected Devices to keep member access and attendance sync active.`,
 				});
 			}
 		}
