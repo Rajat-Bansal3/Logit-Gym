@@ -166,6 +166,18 @@ export class MemberRepository {
 			where: { gymId_membershipCode: { gymId, membershipCode } },
 		});
 	}
+	async findManyByMembershipCodes(
+		gymId: string,
+		membershipCodes: number[],
+	): Promise<{ membershipCode: number }[]> {
+		if (membershipCodes.length === 0) {
+			return [];
+		}
+		return this.prisma.member.findMany({
+			where: { gymId, membershipCode: { in: membershipCodes } },
+			select: { membershipCode: true },
+		});
+	}
 	async findManyByPhones(phones: string[], gymId: string): Promise<{ phone: string | null }[]> {
 		return this.prisma.member.findMany({
 			where: {

@@ -201,6 +201,7 @@ export class MemberService {
 				biometricCode: member.membershipCode,
 				expirationDate,
 				serialNumbers: [serialNumber],
+				throwOnFailure: true,
 			});
 			if (!expirationWasSet) {
 				throw new MemberError(
@@ -1381,6 +1382,11 @@ export class MemberService {
 		const existingEmailSet = new Set<string>(
 			existingEmails.map((m) => m.email).filter((e): e is string => e !== null),
 		);
+		const existingCodes = await this.memberRepository.findManyByMembershipCodes(
+			gym.id,
+			members.map((member) => member.EmployeeCode),
+		);
+		const seenCodes = new Set(existingCodes.map((member) => member.membershipCode));
 
 		const failed: { row: number; reason: string }[] = [];
 		const valid: ValidMember[] = [];
@@ -1388,6 +1394,14 @@ export class MemberService {
 		for (let i = 0; i < members.length; i++) {
 			const row = members[i];
 			if (!row) {
+				continue;
+			}
+
+			if (seenCodes.has(row.EmployeeCode)) {
+				failed.push({
+					row: i + 2,
+					reason: `EmployeeCode ${row.EmployeeCode} is already in use in this gym or duplicated in the sheet`,
+				});
 				continue;
 			}
 
@@ -1407,12 +1421,9 @@ export class MemberService {
 				continue;
 			}
 
-			// Imported machine/Excel codes are not identities. Assign every new
-			// member from the same gym-wide sequence used by normal onboarding.
-			const membershipCode = await this.gymRepository.allocateMemberNumber(gymId);
-
+			seenCodes.add(row.EmployeeCode);
 			valid.push({
-				membershipCode,
+				membershipCode: row.EmployeeCode,
 				rowNumber: i + 2,
 				data: {
 					EmployeeCode: row.EmployeeCode,

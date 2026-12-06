@@ -3,6 +3,9 @@ import { z } from "zod";
 import { AuthError, AuthErrorCode } from "../../shared/errors/auth-errors";
 import {
 	AdminService,
+	adminGymSearchSchema,
+	adminGymUpdateSchema,
+	adminMemberCodeUpdateSchema,
 	adminMemberDeletionSchema,
 	adminMemberGymSearchSchema,
 	adminMemberSearchSchema,
@@ -23,10 +26,33 @@ export class AdminController {
 		const { search } = adminMemberGymSearchSchema.parse(req.query);
 		res.json({ data: await service.searchMemberDeletionGyms(search) });
 	};
+	searchGyms = async (req: Request, res: Response) => {
+		const { search } = adminGymSearchSchema.parse(req.query);
+		res.json({ data: await service.searchGyms(search) });
+	};
+	getGymDetails = async (req: Request, res: Response) => {
+		res.json({ data: await service.getGymDetails(String(req.params.gymId)) });
+	};
+	updateGymDetails = async (req: Request, res: Response) => {
+		const input = adminGymUpdateSchema.parse(req.body);
+		res.json({
+			data: await service.updateGymDetails(String(req.params.gymId), input),
+		});
+	};
 	searchMemberDeletionMembers = async (req: Request, res: Response) => {
 		const { search } = adminMemberSearchSchema.parse(req.query);
 		res.json({
 			data: await service.searchMemberDeletionMembers(String(req.params.gymId), search),
+		});
+	};
+	updateMemberCode = async (req: Request, res: Response) => {
+		const { membershipCode } = adminMemberCodeUpdateSchema.parse(req.body);
+		res.json({
+			data: await service.updateMemberCode(
+				String(req.params.gymId),
+				String(req.params.memberId),
+				membershipCode,
+			),
 		});
 	};
 	deleteMembersForGym = async (req: Request, res: Response) => {

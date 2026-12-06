@@ -113,7 +113,7 @@ export const bulkAddSchema = z.object({
 	serialNumber: z.string().optional(),
 });
 export const bulkMember = z.object({
-	EmployeeCode: z.number(),
+	EmployeeCode: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
 	EmployeeName: z.string().trim().min(1, "EmployeeName is required"),
 	Gender: z.string().optional(),
 	PhoneNumber: z.number().optional(),

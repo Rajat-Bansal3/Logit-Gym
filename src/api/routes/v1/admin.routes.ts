@@ -11,10 +11,17 @@ const controller = new AdminController();
 router.use(authMiddleware, adminOnlyMiddleware);
 router.get("/overview", catchAsync(controller.getOverview));
 router.get("/gyms", catchAsync(controller.getGyms));
+router.get("/gyms/search", catchAsync(controller.searchGyms));
+router.get("/gyms/:gymId", catchAsync(controller.getGymDetails));
+router.patch("/gyms/:gymId", catchAsync(controller.updateGymDetails));
 router.get("/member-deletion/gyms", catchAsync(controller.searchMemberDeletionGyms));
 router.get(
 	"/member-deletion/gyms/:gymId/members",
 	catchAsync(controller.searchMemberDeletionMembers),
+);
+router.patch(
+	"/member-deletion/gyms/:gymId/members/:memberId",
+	catchAsync(controller.updateMemberCode),
 );
 router.post("/member-deletion/gyms/:gymId/delete", catchAsync(controller.deleteMembersForGym));
 router.patch("/gyms/:gymId/status", catchAsync(controller.setGymStatus));

@@ -33,6 +33,40 @@ export const adminMemberGymSearchSchema = z.object({
 export const adminMemberSearchSchema = z.object({
 	search: z.string().trim().min(1).max(80),
 });
+export const adminMemberCodeUpdateSchema = z.object({
+	membershipCode: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+});
+export const adminGymSearchSchema = z.object({
+	search: z.string().trim().min(2).max(80),
+});
+const adminGymProfileUpdateSchema = z.object({
+	bio: z.string().trim().max(1000).nullable().optional(),
+	timing: z.string().trim().min(1).max(200).optional(),
+	openDays: z.array(z.string().trim().min(1).max(20)).max(14).optional(),
+	genderAllowed: z.string().trim().min(1).max(80).optional(),
+	instagram: z.string().trim().max(200).nullable().optional(),
+	ownerName: z.string().trim().min(1).max(120).optional(),
+	ownerContact: z.string().trim().min(1).max(40).optional(),
+	fitnessProfession: z.string().trim().max(120).nullable().optional(),
+	amenities: z.array(z.string().trim().min(1).max(100)).max(100).optional(),
+	images: z.array(z.string().trim().min(1).max(2048)).max(30).optional(),
+	referralOffer: z.string().trim().max(500).nullable().optional(),
+});
+export const adminGymUpdateSchema = z
+	.object({
+		name: z.string().trim().min(1).max(120).optional(),
+		address: z.string().trim().min(1).max(500).optional(),
+		startingMembershipCode: z
+			.number()
+			.int()
+			.min(1)
+			.max(Number.MAX_SAFE_INTEGER)
+			.nullable()
+			.optional(),
+		biometricPreference: z.enum(["AUTO", "MANUAL"]).optional(),
+		profile: adminGymProfileUpdateSchema.optional(),
+	})
+	.refine((value) => Object.keys(value).length > 0, "Provide at least one gym field to update.");
 export const adminMemberDeletionSchema = z.discriminatedUnion("deleteAll", [
 	z.object({
 		deleteAll: z.literal(true),
@@ -212,6 +246,196 @@ export class AdminService {
 		};
 	};
 
+	searchGyms = async (search: string) => {
+		const results = await client.gym.findMany({
+			where: {
+				isDeleted: false,
+				OR: [
+					{ name: { contains: search, mode: "insensitive" } },
+					{ owner: { username: { contains: search, mode: "insensitive" } } },
+					{ owner: { email: { contains: search, mode: "insensitive" } } },
+				],
+			},
+			orderBy: [{ name: "asc" }, { createdAt: "desc" }],
+			take: 51,
+			select: {
+				id: true,
+				name: true,
+				address: true,
+				createdAt: true,
+				subscriptionStatus: true,
+				isSuspended: true,
+				owner: { select: { username: true, email: true } },
+				_count: { select: { members: { where: { isDeleted: false } } } },
+			},
+		});
+		return {
+			gyms: results.slice(0, 50).map((gym) => ({
+				id: gym.id,
+				name: gym.name,
+				address: gym.address,
+				createdAt: gym.createdAt,
+				subscriptionStatus: gym.subscriptionStatus,
+				isSuspended: gym.isSuspended,
+				owner: gym.owner,
+				memberCount: gym._count.members,
+			})),
+			hasMore: results.length > 50,
+		};
+	};
+
+	getGymDetails = async (gymId: string) => {
+		const gym = await client.gym.findFirst({
+			where: { id: gymId, isDeleted: false },
+			select: {
+				id: true,
+				name: true,
+				address: true,
+				createdAt: true,
+				updatedAt: true,
+				isSuspended: true,
+				biometricCounter: true,
+				startingMembershipCode: true,
+				subscriptionStatus: true,
+				currentSubscription: {
+					select: {
+						status: true,
+						currentPeriodStart: true,
+						currentPeriodEnd: true,
+						trialEndsAt: true,
+						cancelAtPeriodEnd: true,
+						plan: { select: { name: true, price: true, billingCycle: true } },
+					},
+				},
+				owner: { select: { id: true, username: true, email: true, createdAt: true } },
+				gymProfile: true,
+				settings: { select: { biometricPreference: true } },
+				machines: {
+					select: {
+						id: true,
+						name: true,
+						serialNumber: true,
+						isLegacyAddon: true,
+						machineAddonPurchase: {
+							select: { status: true, expiresAt: true },
+						},
+					},
+					orderBy: { name: "asc" },
+				},
+				whatsappWallet: {
+					select: {
+						enabled: true,
+						balancePaise: true,
+						utilityFreeUsed: true,
+						utilityFreeReserved: true,
+						utilityFreeGranted: true,
+						updatedAt: true,
+					},
+				},
+				_count: {
+					select: {
+						members: { where: { isDeleted: false } },
+						packages: true,
+						machines: true,
+					},
+				},
+			},
+		});
+		if (!gym) {
+			throw new AppError("Gym not found", 404);
+		}
+		return {
+			...gym,
+			memberCount: gym._count.members,
+			packageCount: gym._count.packages,
+			machineCount: gym._count.machines,
+			_count: undefined,
+		};
+	};
+
+	updateGymDetails = async (gymId: string, input: z.infer<typeof adminGymUpdateSchema>) => {
+		const gym = await client.gym.findFirst({
+			where: { id: gymId, isDeleted: false },
+			select: { id: true, settingsId: true, gymProfile: true },
+		});
+		if (!gym) {
+			throw new AppError("Gym not found", 404);
+		}
+		const profile = input.profile;
+		if (
+			profile &&
+			!gym.gymProfile &&
+			(!profile.timing ||
+				!profile.openDays ||
+				!profile.genderAllowed ||
+				!profile.ownerName ||
+				!profile.ownerContact)
+		) {
+			throw new AppError(
+				"Timing, open days, gender access, owner name, and owner contact are required to create the gym profile.",
+				400,
+			);
+		}
+		const profileUpdate = profile
+			? {
+					...(profile.bio !== undefined ? { bio: profile.bio } : {}),
+					...(profile.timing !== undefined ? { timing: profile.timing } : {}),
+					...(profile.openDays !== undefined ? { openDays: profile.openDays } : {}),
+					...(profile.genderAllowed !== undefined ? { genderAllowed: profile.genderAllowed } : {}),
+					...(profile.instagram !== undefined ? { instagram: profile.instagram } : {}),
+					...(profile.ownerName !== undefined ? { ownerName: profile.ownerName } : {}),
+					...(profile.ownerContact !== undefined ? { ownerContact: profile.ownerContact } : {}),
+					...(profile.fitnessProfession !== undefined
+						? { fitnessProfession: profile.fitnessProfession }
+						: {}),
+					...(profile.amenities !== undefined ? { amenities: profile.amenities } : {}),
+					...(profile.images !== undefined ? { images: profile.images } : {}),
+					...(profile.referralOffer !== undefined ? { referralOffer: profile.referralOffer } : {}),
+				}
+			: null;
+
+		await client.$transaction(async (tx) => {
+			if (
+				input.name !== undefined ||
+				input.address !== undefined ||
+				input.startingMembershipCode !== undefined
+			) {
+				await tx.gym.update({
+					where: { id: gymId },
+					data: {
+						...(input.name !== undefined ? { name: input.name } : {}),
+						...(input.address !== undefined ? { address: input.address } : {}),
+						...(input.startingMembershipCode !== undefined
+							? { startingMembershipCode: input.startingMembershipCode }
+							: {}),
+					},
+				});
+			}
+			if (input.biometricPreference !== undefined) {
+				await tx.settings.update({
+					where: { id: gym.settingsId },
+					data: { biometricPreference: input.biometricPreference },
+				});
+			}
+			if (profile && profileUpdate) {
+				await tx.gymProfile.upsert({
+					where: { gymId },
+					update: profileUpdate,
+					create: {
+						gymId,
+						timing: profile.timing ?? "",
+						openDays: profile.openDays ?? [],
+						genderAllowed: profile.genderAllowed ?? "",
+						ownerName: profile.ownerName ?? "",
+						ownerContact: profile.ownerContact ?? "",
+						...profileUpdate,
+					},
+				});
+			}
+		});
+		return this.getGymDetails(gymId);
+	};
+
 	searchMemberDeletionMembers = async (gymId: string, search: string) => {
 		const gym = await client.gym.findFirst({
 			where: { id: gymId, isDeleted: false },
@@ -241,9 +465,209 @@ export class AdminService {
 				membershipCode: true,
 				status: true,
 				createdAt: true,
+				phone: true,
+				email: true,
 			},
 		});
 		return { members: members.slice(0, 100), hasMore: members.length > 100 };
+	};
+
+	updateMemberCode = async (gymId: string, memberId: string, membershipCode: number) => {
+		const member = await client.member.findFirst({
+			where: { id: memberId, gymId, isDeleted: false },
+			select: {
+				id: true,
+				name: true,
+				membershipCode: true,
+				memberMachines: {
+					select: { machine: { select: { serialNumber: true } } },
+				},
+				currentMembership: {
+					select: { isActive: true, isDeleted: true, isPaused: true, endDate: true },
+				},
+			},
+		});
+		if (!member) {
+			throw new AppError("Member not found in this gym", 404);
+		}
+		if (member.membershipCode === membershipCode) {
+			return {
+				membershipCode,
+				machineRemovalFailures: [],
+				requiresBiometricReenrollment: false,
+			};
+		}
+
+		const codeOwner = await client.member.findFirst({
+			where: { gymId, membershipCode, id: { not: memberId } },
+			select: { id: true },
+		});
+		if (codeOwner) {
+			throw new AppError(`Employee code ${membershipCode} is already reserved in this gym.`, 409);
+		}
+
+		const serialNumbers = member.memberMachines.map((link) => link.machine.serialNumber);
+		const machineRepository = new MachineRepository(client);
+		const stagedSerialNumbers: string[] = [];
+		const now = new Date();
+		const currentMembership = member.currentMembership;
+		const hasCurrentMembership =
+			currentMembership?.isActive === true &&
+			!currentMembership.isDeleted &&
+			!currentMembership.isPaused &&
+			currentMembership.endDate !== null &&
+			currentMembership.endDate > now;
+		const expirationDate =
+			hasCurrentMembership && currentMembership?.endDate
+				? currentMembership.endDate
+				: new Date(now.getTime() - 86_400_000);
+
+		try {
+			for (const serialNumber of serialNumbers) {
+				const response = await machineRepository.getMachineUsers(
+					serialNumber,
+					env.MACHINE_SERVER_API_KEY,
+				);
+				const users = Array.isArray(response)
+					? response
+					: Array.isArray(response?.records)
+						? response.records
+						: Array.isArray(response?.data)
+							? response.data
+							: Array.isArray(response?.Data)
+								? response.Data
+								: Array.isArray(response?.data?.records)
+									? response.data.records
+									: null;
+				if (!users) {
+					throw new AppError(
+						`Could not verify existing users on machine ${serialNumber}; the employee code was not changed.`,
+						502,
+					);
+				}
+				const codeAlreadyOnMachine = users.some((deviceUser: Record<string, unknown>) => {
+					const deviceCode =
+						deviceUser.EmployeeCode ??
+						deviceUser.employeeCode ??
+						deviceUser.Code ??
+						deviceUser.code;
+					return deviceCode !== undefined && String(deviceCode).trim() === String(membershipCode);
+				});
+				if (codeAlreadyOnMachine) {
+					throw new AppError(
+						`Employee code ${membershipCode} already exists on machine ${serialNumber}. Resolve that device record before changing this member's code.`,
+						409,
+					);
+				}
+
+				stagedSerialNumbers.push(serialNumber);
+				await machineRepository.addUser({
+					apiKey: env.MACHINE_SERVER_API_KEY,
+					biometricCode: membershipCode,
+					memberName: member.name,
+					serialNumbers: [serialNumber],
+					IsBioPasswordUpload: false,
+					IsCardUpload: false,
+					IsFaceUpload: false,
+					IsFPUpload: false,
+					cardNumber: undefined,
+				});
+				await machineRepository.setUserExpiration({
+					apiKey: env.MACHINE_SERVER_API_KEY,
+					biometricCode: membershipCode,
+					expirationDate,
+					serialNumbers: [serialNumber],
+					throwOnFailure: true,
+				});
+			}
+
+			await client.member.update({
+				where: { id: memberId },
+				data: { membershipCode },
+			});
+		} catch (error) {
+			const cleanup = await Promise.allSettled(
+				stagedSerialNumbers.map((serialNumber) =>
+					machineRepository.removeUser({
+						apiKey: env.MACHINE_SERVER_API_KEY,
+						serialNumbers: [serialNumber],
+						biometricCode: membershipCode,
+					}),
+				),
+			);
+			const cleanupFailures: string[] = [];
+			cleanup.forEach((result, index) => {
+				if (result.status === "rejected") {
+					const serialNumber = stagedSerialNumbers[index];
+					if (serialNumber) {
+						cleanupFailures.push(serialNumber);
+					}
+					console.error("Could not roll back a staged employee code on the biometric machine", {
+						gymId,
+						memberId,
+						serialNumber,
+						error: result.reason instanceof Error ? result.reason.message : "Unknown machine error",
+					});
+				}
+			});
+			if (cleanupFailures.length > 0) {
+				const message = error instanceof Error ? error.message : "The employee code update failed.";
+				throw new AppError(
+					`${message} The new code may still be present on device(s) ${cleanupFailures.join(", ")}; remove it from those devices before retrying.`,
+					502,
+				);
+			}
+			throw error;
+		}
+
+		const machineRemovalFailures: { serialNumber: string; reason: string }[] = [];
+		const oldCodeRemovals = await Promise.allSettled(
+			serialNumbers.map((serialNumber) =>
+				machineRepository.removeUser({
+					apiKey: env.MACHINE_SERVER_API_KEY,
+					serialNumbers: [serialNumber],
+					biometricCode: member.membershipCode,
+				}),
+			),
+		);
+		for (let index = 0; index < oldCodeRemovals.length; index++) {
+			const result = oldCodeRemovals[index];
+			const serialNumber = serialNumbers[index];
+			if (result?.status !== "rejected" || !serialNumber) {
+				continue;
+			}
+			let reason =
+				result.reason instanceof Error
+					? result.reason.message
+					: "Machine did not confirm removal of the previous employee code.";
+			try {
+				await machineRepository.setUserExpiration({
+					apiKey: env.MACHINE_SERVER_API_KEY,
+					biometricCode: member.membershipCode,
+					expirationDate: new Date(Date.now() - 86_400_000),
+					serialNumbers: [serialNumber],
+					throwOnFailure: true,
+				});
+				reason += " The previous code was expired on this device.";
+			} catch (expiryError) {
+				reason += ` Could not expire the previous code: ${
+					expiryError instanceof Error ? expiryError.message : "unknown device error"
+				}`;
+			}
+			machineRemovalFailures.push({ serialNumber, reason });
+			console.error("Could not remove the previous employee code from a biometric machine", {
+				gymId,
+				memberId,
+				serialNumber,
+				error: reason,
+			});
+		}
+
+		return {
+			membershipCode,
+			machineRemovalFailures,
+			requiresBiometricReenrollment: serialNumbers.length > 0,
+		};
 	};
 
 	deleteMembersForGym = async (gymId: string, input: z.infer<typeof adminMemberDeletionSchema>) => {

@@ -10,7 +10,48 @@ export type LogType = {
 };
 
 export class MachineRepository {
-	constructor(private readonly prisma: PrismaClient) { }
+	constructor(private readonly prisma: PrismaClient) {}
+
+	private machineRequestError(error: unknown, action: string, serialNumber?: string): MachineError {
+		const machine = serialNumber ? ` for machine ${serialNumber}` : "";
+		if (!axios.isAxiosError(error)) {
+			return new MachineError(
+				MachineErrorCode.REPOSITORY_ERROR,
+				`Could not ${action}${machine}: ${error instanceof Error ? error.message : "unexpected integration error"}`,
+			);
+		}
+
+		const response = error.response;
+		const body = response?.data as Record<string, unknown> | string | undefined;
+		const responseDetail =
+			typeof body === "string"
+				? body
+				: body && typeof body === "object"
+					? [body.message, body.Message, body.error, body.Error, body.description].find(
+							(value): value is string => typeof value === "string" && value.trim().length > 0,
+						)
+					: undefined;
+		const detail = responseDetail ? `: ${responseDetail.trim().slice(0, 240)}` : "";
+		if (!response) {
+			const timeout = error.code === "ECONNABORTED" ? " The request timed out." : "";
+			return new MachineError(
+				MachineErrorCode.API_UNREACHABLE,
+				`No response from the biometric integration while trying to ${action}${machine}.${timeout} This does not confirm whether the physical machine is offline.`,
+			);
+		}
+
+		if (response.status < 500) {
+			return new MachineError(
+				MachineErrorCode.API_REJECTED,
+				`The biometric integration rejected the request to ${action}${machine} (HTTP ${response.status})${detail}`,
+			);
+		}
+		return new MachineError(
+			MachineErrorCode.API_SERVER_ERROR,
+			`The biometric integration failed while trying to ${action}${machine} (HTTP ${response.status})${detail}`,
+		);
+	}
+
 	async addMachine({
 		serialNumber,
 		machinename,
@@ -180,16 +221,11 @@ export class MachineRepository {
 
 			return res.statusText;
 		} catch (error) {
-			if (axios.isAxiosError(error)) {
-				if (!error.response) {
-					throw new MachineError(MachineErrorCode.API_UNREACHABLE);
-				}
-				if (error.response.status < 500) {
-					throw new MachineError(MachineErrorCode.API_REJECTED);
-				}
-				throw new MachineError(MachineErrorCode.API_SERVER_ERROR);
-			}
-			throw new MachineError(MachineErrorCode.REPOSITORY_ERROR);
+			throw this.machineRequestError(
+				error,
+				"upload the member",
+				serialNumbers.length === 1 ? serialNumbers[0] : undefined,
+			);
 		}
 	}
 	async removeUser({
@@ -201,16 +237,23 @@ export class MachineRepository {
 		serialNumbers: string[];
 		biometricCode: number;
 	}): Promise<string> {
-		const res = await axios.post(`${env.MACHINE_SERVER}/DeleteUser`, null, {
-			params: {
-				APIKey: apiKey,
-				EmployeeCode: String(biometricCode),
-				SerialNumbers: Array.isArray(serialNumbers) ? serialNumbers.join(",") : serialNumbers,
-			},
-			timeout: 5000,
-		});
-
-		return res.statusText;
+		try {
+			const res = await axios.post(`${env.MACHINE_SERVER}/DeleteUser`, null, {
+				params: {
+					APIKey: apiKey,
+					EmployeeCode: String(biometricCode),
+					SerialNumbers: Array.isArray(serialNumbers) ? serialNumbers.join(",") : serialNumbers,
+				},
+				timeout: 5000,
+			});
+			return res.statusText;
+		} catch (error) {
+			throw this.machineRequestError(
+				error,
+				"remove the member",
+				serialNumbers.length === 1 ? serialNumbers[0] : undefined,
+			);
+		}
 	}
 	async toggleUserBlock({
 		apiKey,
@@ -240,13 +283,17 @@ export class MachineRepository {
 		serialNumbers,
 		biometricCode,
 		expirationDate,
+		throwOnFailure = false,
 	}: {
 		apiKey: string;
 		serialNumbers: string[];
 		biometricCode: number;
 		expirationDate: Date;
+		throwOnFailure?: boolean;
 	}): Promise<boolean> {
-		if (serialNumbers.length === 0) return false;
+		if (serialNumbers.length === 0) {
+			return false;
+		}
 
 		const formattedDate = new Date(expirationDate).toISOString().split("T")[0];
 
@@ -265,12 +312,26 @@ export class MachineRepository {
 					.then((r) => r.statusText),
 			),
 		);
-		const { allOk, summary } = this.summarizeSettled(serialNumbers, results);
+		const { allOk } = this.summarizeSettled(serialNumbers, results);
 		if (!allOk) {
-			console.error(
-				"SetUserExpiration failed for one or more devices",
-				summary.filter((result: any) => !result.ok),
+			const failed = results.flatMap((result, index) =>
+				result.status === "rejected"
+					? [
+							this.machineRequestError(
+								result.reason,
+								"set the member's access expiry",
+								serialNumbers[index],
+							),
+						]
+					: [],
 			);
+			console.error("SetUserExpiration failed for one or more devices", failed);
+			if (throwOnFailure) {
+				throw new MachineError(
+					failed[0]?.code ?? MachineErrorCode.API_REJECTED,
+					failed.map((failure) => failure.message).join("; "),
+				);
+			}
 		}
 		return allOk;
 	}
@@ -377,14 +438,18 @@ export class MachineRepository {
 		});
 	}
 	async getMachineUsers(serialNumber: string, apiKey: string) {
-		const results = await axios.get(`${env.MACHINE_SERVER}/FetchLiveUsersFromBiometric`, {
-			params: {
-				APIKey: apiKey,
-				SerialNumber: serialNumber,
-			},
-			timeout: 500000,
-		});
-		return results.data;
+		try {
+			const results = await axios.get(`${env.MACHINE_SERVER}/FetchLiveUsersFromBiometric`, {
+				params: {
+					APIKey: apiKey,
+					SerialNumber: serialNumber,
+				},
+				timeout: 500000,
+			});
+			return results.data;
+		} catch (error) {
+			throw this.machineRequestError(error, "check existing users", serialNumber);
+		}
 	}
 
 	private summarizeSettled(serialNumbers: string[], results: any) {
