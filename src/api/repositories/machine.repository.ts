@@ -70,16 +70,12 @@ export class MachineRepository {
 				// cannot both claim the single included machine slot.
 				await tx.$queryRaw`SELECT id FROM gyms WHERE id = ${gymId} FOR UPDATE`;
 
-				const includedMachineCount = await tx.machines.count({
-					where: {
-						gymId,
-						isLegacyAddon: false,
-						machineAddonPurchaseId: null,
-					},
+				const registeredMachineCount = await tx.machines.count({
+					where: { gymId },
 				});
 				let machineAddonPurchaseId: string | null = null;
 
-				if (includedMachineCount > 0) {
+				if (registeredMachineCount > 0) {
 					const candidates = await tx.machineAddonPurchase.findMany({
 						where: {
 							gymId,

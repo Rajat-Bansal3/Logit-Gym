@@ -42,15 +42,15 @@ export class MachineAddonService {
 			where: { gymId, status: "ACTIVE", expiresAt: { gt: now } },
 		});
 		const availableAddonCount = unassigned.filter((purchase) => !purchase.machine).length;
-		const freeMachineAvailable = !machines.some(
-			(machine) => !machine.isLegacyAddon && !machine.machineAddonPurchaseId,
-		);
+		const registeredMachineCount = machines.length;
+		const freeMachineAvailable = registeredMachineCount === 0;
 
 		return {
 			price: MACHINE_ADDON_AMOUNT_MINOR / 100,
 			currency: "INR",
 			validityDays: MACHINE_ADDON_VALIDITY_DAYS,
 			includedMachineCount: 1,
+			registeredMachineCount,
 			paidMachineCount,
 			freeMachineAvailable,
 			availableAddonCount,
