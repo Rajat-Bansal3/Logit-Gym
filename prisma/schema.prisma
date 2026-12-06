@@ -30,42 +30,43 @@ model User {
 }
 
 model Gym {
-  id                           String                        @id @default(cuid())
-  name                         String
-  address                      String
-  hash                         String                        @unique
-  createdAt                    DateTime                      @default(now())
-  updatedAt                    DateTime                      @updatedAt
-  isDeleted                    Boolean                       @default(false)
-  isSuspended                  Boolean                       @default(false)
-  biometricCounter             Int                           @default(0)
-  startingMembershipCode       Int?
-  ownerId                      String
-  subscriptionStatus           SubscriptionStatus            @default(TRIALING)
-  currentSubscriptionId        String?                       @unique
-  settingsId                   String
-  packages                     Package[]
-  attendanceLogs               AttendanceLog[]
-  gymMetrics                   GymMetrics?
-  gymProfile                   GymProfile?
-  gymReports                   GymReport[]
-  currentSubscription          Subscription?                 @relation("CurrentSubscription", fields: [currentSubscriptionId], references: [id])
-  owner                        User                          @relation(fields: [ownerId], references: [id])
-  settings                     Settings                      @relation(fields: [settingsId], references: [id])
-  hourlyTraffic                HourlyTraffic[]
-  machines                     Machines[]
-  machineAddonPurchases        MachineAddonPurchase[]
-  members                      Member[]
-  payments                     Payment[]
-  subscriptions                Subscription[]                @relation("GymSubscriptions")
-  transactions                 Transaction[]
-  weeklyActivities             WeeklyActivity[]
-  products                     Product[]
-  sales                        Sale[]
-  whatsappWallet               WhatsAppWallet?
-  whatsappMessages             WhatsAppMessage[]
-  birthdayAutomation           BirthdayAutomation?
-  membershipReminderAutomation MembershipReminderAutomation?
+  id                             String                          @id @default(cuid())
+  name                           String
+  address                        String
+  hash                           String                          @unique
+  createdAt                      DateTime                        @default(now())
+  updatedAt                      DateTime                        @updatedAt
+  isDeleted                      Boolean                         @default(false)
+  isSuspended                    Boolean                         @default(false)
+  biometricCounter               Int                             @default(0)
+  startingMembershipCode         Int?
+  ownerId                        String
+  subscriptionStatus             SubscriptionStatus              @default(TRIALING)
+  currentSubscriptionId          String?                         @unique
+  settingsId                     String
+  packages                       Package[]
+  attendanceLogs                 AttendanceLog[]
+  gymMetrics                     GymMetrics?
+  gymProfile                     GymProfile?
+  gymReports                     GymReport[]
+  currentSubscription            Subscription?                   @relation("CurrentSubscription", fields: [currentSubscriptionId], references: [id])
+  owner                          User                            @relation(fields: [ownerId], references: [id])
+  settings                       Settings                        @relation(fields: [settingsId], references: [id])
+  hourlyTraffic                  HourlyTraffic[]
+  machines                       Machines[]
+  machineAddonPurchases          MachineAddonPurchase[]
+  members                        Member[]
+  payments                       Payment[]
+  subscriptions                  Subscription[]                  @relation("GymSubscriptions")
+  transactions                   Transaction[]
+  weeklyActivities               WeeklyActivity[]
+  products                       Product[]
+  sales                          Sale[]
+  whatsappWallet                 WhatsAppWallet?
+  whatsappMessages               WhatsAppMessage[]
+  birthdayAutomation             BirthdayAutomation?
+  membershipReminderAutomation   MembershipReminderAutomation?
+  absentMemberReminderAutomation AbsentMemberReminderAutomation?
 
   @@unique([isDeleted, ownerId])
   @@map("gyms")
@@ -681,25 +682,26 @@ model WhatsAppGlobalSettings {
 }
 
 model WhatsAppTemplate {
-  id                      String                   @id @default(cuid())
+  id                      String                           @id @default(cuid())
   category                WhatsAppTemplateCategory
   externalTemplateKey     String
   name                    String
   language                String
   previewText             String
-  variableNames           Json                     @default("[]")
-  providerApproved        Boolean                  @default(false)
-  providerTemplateId      String?                  @unique
+  variableNames           Json                             @default("[]")
+  providerApproved        Boolean                          @default(false)
+  providerTemplateId      String?                          @unique
   providerConfigId        String?
-  providerStatus          String                   @default("LOCAL_ONLY")
+  providerStatus          String                           @default("LOCAL_ONLY")
   providerRejectionReason String?
-  providerComponents      Json                     @default("[]")
-  isVisible               Boolean                  @default(true)
-  createdAt               DateTime                 @default(now())
-  updatedAt               DateTime                 @updatedAt
+  providerComponents      Json                             @default("[]")
+  isVisible               Boolean                          @default(true)
+  createdAt               DateTime                         @default(now())
+  updatedAt               DateTime                         @updatedAt
   messages                WhatsAppMessage[]
   birthdayAutomations     BirthdayAutomation[]
   membershipReminderRules MembershipReminderRule[]
+  absentMemberAutomations AbsentMemberReminderAutomation[]
 
   @@unique([externalTemplateKey, language])
   @@index([isVisible, category])
@@ -768,6 +770,22 @@ model MembershipReminderRule {
   @@unique([automationId, daysOffset])
   @@index([templateId])
   @@map("membership_reminder_rules")
+}
+
+model AbsentMemberReminderAutomation {
+  id         String            @id @default(cuid())
+  gymId      String            @unique
+  enabled    Boolean           @default(false)
+  sendTime   String            @default("09:00")
+  templateId String?
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+  gym        Gym               @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  template   WhatsAppTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@index([enabled, sendTime])
+  @@index([templateId])
+  @@map("absent_member_reminder_automations")
 }
 
 model WhatsAppWalletLedger {

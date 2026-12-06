@@ -31,10 +31,17 @@ export const adminMemberGymSearchSchema = z.object({
 	search: z.string().trim().min(2).max(80),
 });
 export const adminMemberSearchSchema = z.object({
-	search: z.string().trim().min(1).max(80),
+	search: z.string().trim().min(1).max(80).optional(),
+	page: z.coerce.number().int().min(1).max(100_000).default(1),
+	limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 export const adminMemberCodeUpdateSchema = z.object({
 	membershipCode: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+});
+export const adminGymListSchema = z.object({
+	search: z.string().trim().max(120).optional(),
+	page: z.coerce.number().int().min(1).max(100_000).default(1),
+	limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 export const adminGymSearchSchema = z.object({
 	search: z.string().trim().min(2).max(80),
@@ -220,6 +227,125 @@ export class AdminService {
 		});
 	};
 
+	getGymsPage = async (search: string | undefined, page: number, limit: number) => {
+		const normalizedSearch = search?.trim();
+		const where = normalizedSearch
+			? {
+					OR: [
+						{ id: { contains: normalizedSearch, mode: "insensitive" as const } },
+						{ name: { contains: normalizedSearch, mode: "insensitive" as const } },
+						{ owner: { username: { contains: normalizedSearch, mode: "insensitive" as const } } },
+						{ owner: { email: { contains: normalizedSearch, mode: "insensitive" as const } } },
+					],
+				}
+			: {};
+		const [gyms, total] = await Promise.all([
+			client.gym.findMany({
+				where,
+				orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+				skip: (page - 1) * limit,
+				take: limit,
+				select: {
+					id: true,
+					name: true,
+					createdAt: true,
+					isDeleted: true,
+					isSuspended: true,
+					subscriptionStatus: true,
+					owner: { select: { username: true, email: true } },
+					currentSubscription: {
+						select: {
+							status: true,
+							trialEndsAt: true,
+							currentPeriodEnd: true,
+							plan: { select: { name: true } },
+						},
+					},
+					whatsappWallet: {
+						select: {
+							utilityFreeUsed: true,
+							utilityFreeReserved: true,
+							utilityFreeGranted: true,
+						},
+					},
+					_count: { select: { members: { where: { isDeleted: false } } } },
+				},
+			}),
+			client.gym.count({ where }),
+		]);
+		const gymIds = gyms.map((gym) => gym.id);
+		const subscriptions = gymIds.length
+			? await client.subscription.findMany({
+					where: { gymId: { in: gymIds } },
+					select: { id: true, gymId: true },
+				})
+			: [];
+		const [subscriptionTotals, collectionTotals] = await Promise.all([
+			subscriptions.length
+				? client.subscriptionInvoice.groupBy({
+						by: ["subscriptionId"],
+						where: {
+							status: "PAID",
+							subscriptionId: { in: subscriptions.map((sub) => sub.id) },
+						},
+						_sum: { amount: true },
+					})
+				: Promise.resolve([]),
+			gymIds.length
+				? client.payment.groupBy({
+						by: ["gymId"],
+						where: { gymId: { in: gymIds }, status: { in: ["PAID", "SUCCESS"] } },
+						_sum: { amount: true },
+					})
+				: Promise.resolve([]),
+		]);
+		const gymBySubscription = new Map(subscriptions.map((sub) => [sub.id, sub.gymId]));
+		const revenueByGym = new Map<string, number>();
+		for (const total of subscriptionTotals) {
+			const gymId = gymBySubscription.get(total.subscriptionId);
+			if (gymId) {
+				revenueByGym.set(gymId, (revenueByGym.get(gymId) ?? 0) + (total._sum.amount ?? 0));
+			}
+		}
+		const collectionsByGym = new Map(
+			collectionTotals.map((total) => [total.gymId, total._sum.amount ?? 0]),
+		);
+
+		return {
+			gyms: gyms.map((gym) => {
+				const wallet = gym.whatsappWallet;
+				const freeUsage = {
+					utilityFreeUsed: wallet?.utilityFreeUsed ?? 0,
+					utilityFreeReserved: wallet?.utilityFreeReserved ?? 0,
+					utilityFreeGranted: wallet?.utilityFreeGranted ?? 0,
+				};
+				return {
+					id: gym.id,
+					name: gym.name,
+					createdAt: gym.createdAt,
+					isDeleted: gym.isDeleted,
+					isSuspended: gym.isSuspended,
+					subscriptionStatus: gym.subscriptionStatus,
+					owner: gym.owner,
+					currentSubscription: gym.currentSubscription,
+					memberCount: gym._count.members,
+					subscriptionRevenue: revenueByGym.get(gym.id) ?? 0,
+					gymCollections: collectionsByGym.get(gym.id) ?? 0,
+					freeUtilityMessagesUsed: freeUsage.utilityFreeUsed,
+					freeUtilityMessagesAllowance:
+						INCLUDED_FREE_UTILITY_MESSAGES + freeUsage.utilityFreeGranted,
+					freeUtilityMessagesRemaining: freeUtilityMessagesRemaining(freeUsage),
+				};
+			}),
+			pagination: {
+				page,
+				limit,
+				total,
+				totalPages: Math.ceil(total / limit),
+			},
+		};
+	};
+
 	searchMemberDeletionGyms = async (search: string) => {
 		const results = await client.gym.findMany({
 			where: {
@@ -286,13 +412,14 @@ export class AdminService {
 
 	getGymDetails = async (gymId: string) => {
 		const gym = await client.gym.findFirst({
-			where: { id: gymId, isDeleted: false },
+			where: { id: gymId },
 			select: {
 				id: true,
 				name: true,
 				address: true,
 				createdAt: true,
 				updatedAt: true,
+				isDeleted: true,
 				isSuspended: true,
 				biometricCounter: true,
 				startingMembershipCode: true,
@@ -436,40 +563,64 @@ export class AdminService {
 		return this.getGymDetails(gymId);
 	};
 
-	searchMemberDeletionMembers = async (gymId: string, search: string) => {
+	searchMemberDeletionMembers = async (
+		gymId: string,
+		search: string | undefined,
+		page: number,
+		limit: number,
+	) => {
 		const gym = await client.gym.findFirst({
-			where: { id: gymId, isDeleted: false },
+			where: { id: gymId },
 			select: { id: true },
 		});
 		if (!gym) {
 			throw new AppError("Gym not found", 404);
 		}
 
-		const parsedCode = Number(search);
+		const normalizedSearch = search?.trim();
+		const parsedCode = Number(normalizedSearch);
 		const numericCode =
-			/^\d+$/.test(search) && Number.isSafeInteger(parsedCode) ? parsedCode : undefined;
-		const members = await client.member.findMany({
-			where: {
-				gymId,
-				isDeleted: false,
-				OR: [
-					{ name: { contains: search, mode: "insensitive" } },
-					...(numericCode !== undefined ? [{ membershipCode: numericCode }] : []),
-				],
-			},
-			orderBy: [{ name: "asc" }, { membershipCode: "asc" }],
-			take: 101,
-			select: {
-				id: true,
-				name: true,
-				membershipCode: true,
-				status: true,
-				createdAt: true,
-				phone: true,
-				email: true,
-			},
-		});
-		return { members: members.slice(0, 100), hasMore: members.length > 100 };
+			normalizedSearch && /^\d+$/.test(normalizedSearch) && Number.isSafeInteger(parsedCode)
+				? parsedCode
+				: undefined;
+		const where = {
+			gymId,
+			isDeleted: false,
+			...(normalizedSearch
+				? {
+						OR: [
+							{ name: { contains: normalizedSearch, mode: "insensitive" as const } },
+							...(numericCode !== undefined ? [{ membershipCode: numericCode }] : []),
+						],
+					}
+				: {}),
+		};
+		const [members, total] = await Promise.all([
+			client.member.findMany({
+				where,
+				orderBy: [{ name: "asc" }, { membershipCode: "asc" }],
+				skip: (page - 1) * limit,
+				take: limit,
+				select: {
+					id: true,
+					name: true,
+					membershipCode: true,
+					status: true,
+					createdAt: true,
+					phone: true,
+					email: true,
+				},
+			}),
+			client.member.count({ where }),
+		]);
+		return {
+			members,
+			page,
+			limit,
+			total,
+			totalPages: Math.ceil(total / limit),
+			hasMore: page * limit < total,
+		};
 	};
 
 	updateMemberCode = async (gymId: string, memberId: string, membershipCode: number) => {

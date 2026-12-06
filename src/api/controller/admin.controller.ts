@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AuthError, AuthErrorCode } from "../../shared/errors/auth-errors";
 import {
 	AdminService,
+	adminGymListSchema,
 	adminGymSearchSchema,
 	adminGymUpdateSchema,
 	adminMemberCodeUpdateSchema,
@@ -22,6 +23,10 @@ const service = new AdminService();
 export class AdminController {
 	getOverview = async (_req: Request, res: Response) => res.json(await service.getOverview());
 	getGyms = async (_req: Request, res: Response) => res.json(await service.getGyms());
+	getGymsPage = async (req: Request, res: Response) => {
+		const { search, page, limit } = adminGymListSchema.parse(req.query);
+		res.json({ data: await service.getGymsPage(search, page, limit) });
+	};
 	searchMemberDeletionGyms = async (req: Request, res: Response) => {
 		const { search } = adminMemberGymSearchSchema.parse(req.query);
 		res.json({ data: await service.searchMemberDeletionGyms(search) });
@@ -40,9 +45,14 @@ export class AdminController {
 		});
 	};
 	searchMemberDeletionMembers = async (req: Request, res: Response) => {
-		const { search } = adminMemberSearchSchema.parse(req.query);
+		const { search, page, limit } = adminMemberSearchSchema.parse(req.query);
 		res.json({
-			data: await service.searchMemberDeletionMembers(String(req.params.gymId), search),
+			data: await service.searchMemberDeletionMembers(
+				String(req.params.gymId),
+				search,
+				page,
+				limit,
+			),
 		});
 	};
 	updateMemberCode = async (req: Request, res: Response) => {

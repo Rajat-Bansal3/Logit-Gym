@@ -64,10 +64,7 @@ export const createApp = () => {
 	app.use("/api/v1/payments", require("./api/routes/v1/payment.routes").default);
 	app.use("/api/v1/inventory", require("./api/routes/v1/inventory.routes").default);
 	app.use("/api/v1/member", require("./api/routes/v1/member-side.routes").default);
-	app.use(
-		"/admin",
-		express.static(path.join(process.cwd(), "admin-panel"), { index: "index.html" }),
-	);
+	app.use("/admin", (_req, res) => res.redirect(302, "https://gosynapse.in/admin"));
 
 	app.use(notFoundHandler);
 	app.use(errorHandler);

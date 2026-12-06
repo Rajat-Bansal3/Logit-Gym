@@ -1,4 +1,5 @@
 import cron from "node-cron";
+import { AbsentMemberReminderService } from "../../api/services/absent-member-reminder.service";
 import { BirthdayService } from "../../api/services/birthday.service";
 import { MembershipReminderService } from "../../api/services/membership-reminder.service";
 import { WhatsAppService } from "../../api/services/whatsapp.service";
@@ -18,12 +19,13 @@ import { NotificationService } from "./notification.service";
  * - Subscription (owner) lifecycle: daily at 09:00.
  * - Membership (member) lifecycle: daily at 09:15.
  * - Machine add-on lifecycle: daily at 09:30.
- * - Birthday and fee reminder WhatsApp jobs: every 30 minutes.
+ * - Birthday, fee and absent-member WhatsApp jobs: every 30 minutes.
  */
 export function startNotificationScheduler(): void {
 	const notifications = new NotificationService();
 	const birthdays = new BirthdayService();
 	const membershipReminders = new MembershipReminderService();
+	const absentMemberReminders = new AbsentMemberReminderService();
 	const whatsApp = new WhatsAppService();
 	void whatsApp.ensureOmniWebhook().catch((error) => {
 		appLogger.error("Omni WhatsApp webhook setup failed", {
@@ -51,6 +53,18 @@ export function startNotificationScheduler(): void {
 				await birthdays.sendDueBirthdays();
 			} catch (error) {
 				appLogger.error("birthday WhatsApp job failed", { error });
+			}
+		},
+		{ noOverlap: true },
+	);
+
+	cron.schedule(
+		"*/30 * * * *",
+		async () => {
+			try {
+				await absentMemberReminders.sendDueReminders();
+			} catch (error) {
+				appLogger.error("absent-member WhatsApp job failed", { error });
 			}
 		},
 		{ noOverlap: true },
@@ -100,7 +114,7 @@ export function startNotificationScheduler(): void {
 		}
 	});
 
-	appLogger.info("Notification, birthday, and fee reminder schedulers started");
+	appLogger.info("Notification, birthday, fee, and absent-member reminder schedulers started");
 }
 
 /*

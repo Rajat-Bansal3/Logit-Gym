@@ -12,6 +12,7 @@ router.use(authMiddleware, adminOnlyMiddleware);
 router.get("/overview", catchAsync(controller.getOverview));
 router.get("/gyms", catchAsync(controller.getGyms));
 router.get("/gyms/search", catchAsync(controller.searchGyms));
+router.get("/gyms/list", catchAsync(controller.getGymsPage));
 router.get("/gyms/:gymId", catchAsync(controller.getGymDetails));
 router.patch("/gyms/:gymId", catchAsync(controller.updateGymDetails));
 router.get("/member-deletion/gyms", catchAsync(controller.searchMemberDeletionGyms));
