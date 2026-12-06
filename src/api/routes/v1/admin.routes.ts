@@ -15,6 +15,10 @@ router.get("/gyms/search", catchAsync(controller.searchGyms));
 router.get("/gyms/list", catchAsync(controller.getGymsPage));
 router.get("/gyms/:gymId", catchAsync(controller.getGymDetails));
 router.patch("/gyms/:gymId", catchAsync(controller.updateGymDetails));
+router.post(
+	"/gyms/:gymId/machine-addons/grant",
+	catchAsync(controller.grantMachineAddons),
+);
 router.get("/member-deletion/gyms", catchAsync(controller.searchMemberDeletionGyms));
 router.get(
 	"/member-deletion/gyms/:gymId/members",

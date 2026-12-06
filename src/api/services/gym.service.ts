@@ -247,14 +247,6 @@ export class GymService {
 		};
 	}
 
-	async createMachineAddonPaymentLink(
-		gymId: string,
-		serialNumber?: string,
-	): Promise<BaseResponse<unknown>> {
-		const data = await this.machineAddonService.createPaymentLink(gymId, serialNumber);
-		return { message: "machine add-on payment link created", success: true, data };
-	}
-
 	async getDeviceCommands(gymId: string, query: DeviceCommandsQuery): Promise<BaseResponse<any[]>> {
 		// Safety: only proxy commands for machines that belong to this gym.
 		const machines = await this.machineRepository.getMachines(gymId, [query.serialNumber]);
@@ -377,19 +369,6 @@ export class GymService {
 			case "subscription.completed":
 				await this.handleSubscriptionCompleted(payload.subscription.entity);
 				break;
-			case "payment_link.paid": {
-				const paymentLink = payload.payment_link?.entity;
-				const payment = payload.payment?.entity;
-				if (paymentLink?.id && payment?.id) {
-					await this.machineAddonService.handlePaymentLinkPaid(
-						paymentLink.id,
-						payment.id,
-						Number(payment.amount ?? paymentLink.amount_paid ?? 0),
-						String(payment.currency ?? paymentLink.currency ?? ""),
-					);
-				}
-				break;
-			}
 		}
 	};
 	syncAttendance = async (syncData: SyncData): Promise<BaseResponse<number>> => {

@@ -6,6 +6,7 @@ import {
 	adminGymListSchema,
 	adminGymSearchSchema,
 	adminGymUpdateSchema,
+	adminMachineAddonGrantSchema,
 	adminMemberCodeUpdateSchema,
 	adminMemberDeletionSchema,
 	adminMemberGymSearchSchema,
@@ -42,6 +43,12 @@ export class AdminController {
 		const input = adminGymUpdateSchema.parse(req.body);
 		res.json({
 			data: await service.updateGymDetails(String(req.params.gymId), input),
+		});
+	};
+	grantMachineAddons = async (req: Request, res: Response) => {
+		const input = adminMachineAddonGrantSchema.parse(req.body);
+		res.status(201).json({
+			data: await service.grantMachineAddons(String(req.params.gymId), input),
 		});
 	};
 	searchMemberDeletionMembers = async (req: Request, res: Response) => {

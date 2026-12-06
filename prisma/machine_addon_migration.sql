@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS "machine_addon_purchases" (
   "id" TEXT NOT NULL,
   "gymId" TEXT NOT NULL,
   "status" TEXT NOT NULL DEFAULT 'PENDING',
-  "amount" INTEGER NOT NULL DEFAULT 1000,
+  "amount" INTEGER NOT NULL DEFAULT 119900,
   "currency" TEXT NOT NULL DEFAULT 'INR',
   "razorpayPaymentLinkId" TEXT,
   "razorpayPaymentId" TEXT,
@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS "machine_addon_purchases" (
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "machine_addon_purchases_pkey" PRIMARY KEY ("id")
 );
+
+ALTER TABLE "machine_addon_purchases"
+  ALTER COLUMN "amount" SET DEFAULT 119900;
 
 ALTER TABLE "machine_addon_purchases"
   ADD COLUMN IF NOT EXISTS "renewMachineSerialNumber" TEXT;

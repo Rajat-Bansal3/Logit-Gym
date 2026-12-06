@@ -7,6 +7,7 @@ import { client } from "../../shared/utils/prisma";
 import { createRZPPlan, razorpay } from "../../shared/utils/rzp";
 import { MachineRepository } from "../repositories/machine.repository";
 import { AuthService } from "./auth.service";
+import { MACHINE_ADDON_AMOUNT_MINOR } from "./machine-addon.service";
 import { freeUtilityMessagesRemaining, INCLUDED_FREE_UTILITY_MESSAGES } from "./whatsapp.service";
 
 const createPlanSchema = z.object({
@@ -74,6 +75,17 @@ export const adminGymUpdateSchema = z
 		profile: adminGymProfileUpdateSchema.optional(),
 	})
 	.refine((value) => Object.keys(value).length > 0, "Provide at least one gym field to update.");
+export const adminMachineAddonGrantSchema = z
+	.object({
+		quantity: z.number().int().min(1).max(50),
+		paymentConfirmed: z.literal(true),
+		paymentReference: z.string().trim().max(120).optional(),
+		renewMachineSerialNumber: z.string().trim().min(1).max(100).optional(),
+	})
+	.refine(
+		(value) => !value.renewMachineSerialNumber || value.quantity === 1,
+		"Renewing a device must grant exactly one add-on.",
+	);
 export const adminMemberDeletionSchema = z.discriminatedUnion("deleteAll", [
 	z.object({
 		deleteAll: z.literal(true),
@@ -449,6 +461,19 @@ export class AdminService {
 					},
 					orderBy: { name: "asc" },
 				},
+				machineAddonPurchases: {
+					select: {
+						id: true,
+						status: true,
+						amount: true,
+						expiresAt: true,
+						createdAt: true,
+						machine: {
+							select: { name: true, serialNumber: true },
+						},
+					},
+					orderBy: { createdAt: "desc" },
+				},
 				whatsappWallet: {
 					select: {
 						enabled: true,
@@ -471,13 +496,118 @@ export class AdminService {
 		if (!gym) {
 			throw new AppError("Gym not found", 404);
 		}
+		const now = new Date();
+		const activeMachineAddons = gym.machineAddonPurchases.filter(
+			(addon) => addon.status === "ACTIVE" && addon.expiresAt && addon.expiresAt > now,
+		);
 		return {
 			...gym,
+			machineAddonPrice: MACHINE_ADDON_AMOUNT_MINOR / 100,
+			paidMachineCount: activeMachineAddons.length,
+			availableAddonCount: activeMachineAddons.filter((addon) => !addon.machine).length,
 			memberCount: gym._count.members,
 			packageCount: gym._count.packages,
 			machineCount: gym._count.machines,
 			_count: undefined,
 		};
+	};
+
+	grantMachineAddons = async (
+		gymId: string,
+		input: z.infer<typeof adminMachineAddonGrantSchema>,
+	) => {
+		const gym = await client.gym.findFirst({
+			where: { id: gymId, isDeleted: false },
+			select: { id: true },
+		});
+		if (!gym) {
+			throw new AppError("Gym not found", 404);
+		}
+
+		await client.$transaction(async (tx) => {
+			const now = new Date();
+			let renewedMachine: {
+				id: string;
+				machineAddonPurchaseId: string | null;
+				machineAddonPurchase: { expiresAt: Date | null } | null;
+			} | null = null;
+			if (input.renewMachineSerialNumber) {
+				renewedMachine = await tx.machines.findFirst({
+					where: {
+						gymId,
+						serialNumber: input.renewMachineSerialNumber,
+					},
+					select: {
+						id: true,
+						machineAddonPurchaseId: true,
+						machineAddonPurchase: { select: { expiresAt: true } },
+					},
+				});
+				if (!renewedMachine?.machineAddonPurchaseId) {
+					throw new AppError("This device has no paid add-on to renew.", 400);
+				}
+			}
+
+			let startsAt = now;
+			if (
+				renewedMachine?.machineAddonPurchase?.expiresAt &&
+				renewedMachine.machineAddonPurchase.expiresAt > startsAt
+			) {
+				startsAt = renewedMachine.machineAddonPurchase.expiresAt;
+			}
+			const expiresAt = new Date(startsAt);
+			expiresAt.setUTCFullYear(expiresAt.getUTCFullYear() + 1);
+
+			for (let index = 0; index < input.quantity; index += 1) {
+				const purchase = await tx.machineAddonPurchase.create({
+					data: {
+						gymId,
+						status: "ACTIVE",
+						amount: MACHINE_ADDON_AMOUNT_MINOR,
+						currency: "INR",
+						expiresAt,
+					},
+				});
+				if (renewedMachine && index === 0) {
+					await tx.machineAddonPurchase.updateMany({
+						where: {
+							id: renewedMachine.machineAddonPurchaseId!,
+							status: "ACTIVE",
+						},
+						data: { status: "REPLACED" },
+					});
+					await tx.machines.update({
+						where: { id: renewedMachine.id },
+						data: { machineAddonPurchaseId: purchase.id },
+					});
+				}
+				await tx.payment.create({
+					data: {
+						gymId,
+						machineAddonPurchaseId: purchase.id,
+						amount: MACHINE_ADDON_AMOUNT_MINOR / 100,
+						paidDate: now,
+						description: input.paymentReference
+							? `Biometric machine add-on (1 year, admin-confirmed; reference ${input.paymentReference})`
+							: "Biometric machine add-on (1 year, admin-confirmed)",
+						category: "Machine Add-on",
+						type: "CREDIT",
+						status: "SUCCESS",
+					},
+				});
+			}
+			await tx.gymMetrics.update({
+				where: { gymId },
+				data: {
+					totalRevenue: {
+						increment:
+							(input.quantity * MACHINE_ADDON_AMOUNT_MINOR) / 100,
+					},
+				},
+			});
+		});
+
+		return this.getGymDetails(gymId);
 	};
 
 	updateGymDetails = async (gymId: string, input: z.infer<typeof adminGymUpdateSchema>) => {
