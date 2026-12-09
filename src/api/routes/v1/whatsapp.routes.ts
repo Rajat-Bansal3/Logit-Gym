@@ -2,12 +2,31 @@ import { Router } from "express";
 import { catchAsync } from "../../../shared/utils/util_functions";
 import { absentMemberReminderController } from "../../controller/absent-member-reminder.controller";
 import { birthdayController } from "../../controller/birthday.controller";
+import { enquiryController } from "../../controller/enquiry.controller";
 import { membershipReminderController } from "../../controller/membership-reminder.controller";
 import { whatsAppController } from "../../controller/whatsapp.controller";
 import { authMiddleware } from "../../middleware/auth.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
 
 const router = Router();
+router.get(
+	"/:gymId/enquiries",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(enquiryController.getMonth),
+);
+router.post(
+	"/:gymId/enquiries",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(enquiryController.create),
+);
+router.post(
+	"/:gymId/enquiries/:enquiryId/messages",
+	authMiddleware,
+	roleMiddleware("OWNER"),
+	catchAsync(enquiryController.sendMessage),
+);
 router.get(
 	"/:gymId/whatsapp/absent-reminders/members",
 	authMiddleware,

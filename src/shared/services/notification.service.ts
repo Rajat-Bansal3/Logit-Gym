@@ -84,45 +84,93 @@ export class NotificationService {
 		}
 	}
 
-	/** Daily job: notify members whose membership is expiring (7/3/1 days) or expired. */
+	/** Daily job: notify members and owners about membership lifecycle changes. */
 	async notifyMembershipLifecycle(): Promise<void> {
 		const members = await this.prisma.member.findMany({
 			where: {
 				isDeleted: false,
-				userId: { not: null },
+				gym: { is: { isDeleted: false } },
 				currentMembership: { isNot: null },
 			},
 			select: {
 				id: true,
 				name: true,
 				userId: true,
-				gym: { select: { name: true } },
-				currentMembership: { select: { endDate: true } },
+				gymId: true,
+				gym: { select: { id: true, name: true, ownerId: true } },
+				currentMembership: { select: { endDate: true, isPaused: true, isDeleted: true } },
 			},
 		});
 
+		const ownerCounts = new Map<
+			string,
+			{ gymId: string; gymName: string; ownerId: string; expiring: number; expired: number }
+		>();
 		for (const member of members) {
 			const membership = member.currentMembership;
-			if (!membership?.endDate || !member.userId) continue;
+			if (!membership?.endDate || membership.isPaused || membership.isDeleted) {
+				continue;
+			}
 
 			const daysLeft = Math.ceil((membership.endDate.getTime() - Date.now()) / DAY_MS);
+			const counts = ownerCounts.get(member.gymId) ?? {
+				gymId: member.gymId,
+				gymName: member.gym.name,
+				ownerId: member.gym.ownerId,
+				expiring: 0,
+				expired: 0,
+			};
 
 			if (daysLeft < 0) {
-				await this._sendUserOnce(member.userId, {
-					type: "membership_expired",
-					targetKey: `${member.id}:${membership.endDate.toISOString().slice(0, 10)}`,
-					title: "Membership expired",
-					body: `Your ${member.gym.name} membership has expired. Ask the front desk to renew it.`,
-				});
-			} else if ([7, 3, 1, 0].includes(daysLeft)) {
-				const label = daysLeft === 0 ? "today" : `in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`;
-				await this._sendUserOnce(member.userId, {
-					type: `membership_expiring_${daysLeft}`,
-					targetKey: `${member.id}:${membership.endDate.toISOString().slice(0, 10)}`,
-					title: "Membership expiring soon",
-					body: `Your ${member.gym.name} membership expires ${label}. Renew in time to keep your access.`,
-				});
+				counts.expired += 1;
+			} else if (daysLeft <= 10) {
+				counts.expiring += 1;
 			}
+
+			if (member.userId && (daysLeft < 0 || [7, 3, 1, 0].includes(daysLeft))) {
+				if (daysLeft < 0) {
+					await this._sendUserOnce(member.userId, {
+						type: "membership_expired",
+						targetKey: `${member.id}:${membership.endDate.toISOString().slice(0, 10)}`,
+						title: "Membership expired",
+						body: `Your ${member.gym.name} membership has expired. Ask the front desk to renew it.`,
+					});
+				} else {
+					const label = daysLeft === 0 ? "today" : `in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`;
+					await this._sendUserOnce(member.userId, {
+						type: `membership_expiring_${daysLeft}`,
+						targetKey: `${member.id}:${membership.endDate.toISOString().slice(0, 10)}`,
+						title: "Membership expiring soon",
+						body: `Your ${member.gym.name} membership expires ${label}. Renew in time to keep your access.`,
+					});
+				}
+			}
+			ownerCounts.set(member.gymId, counts);
+		}
+
+		const today = new Intl.DateTimeFormat("en-CA", {
+			timeZone: "Asia/Kolkata",
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+		}).format(new Date());
+		for (const counts of ownerCounts.values()) {
+			if (counts.expiring === 0 && counts.expired === 0) {
+				continue;
+			}
+			const parts = [
+				counts.expiring > 0
+					? `${counts.expiring} membership${counts.expiring === 1 ? "" : "s"} expiring`
+					: "",
+				counts.expired > 0 ? `${counts.expired} expired` : "",
+			].filter(Boolean);
+			await this._sendOwnerOnce(counts.ownerId, {
+				type: "owner_membership_lifecycle",
+				targetKey: `${counts.gymId}:${today}`,
+				title: "Membership reminders",
+				body: `${parts.join(" and ")}.`,
+				data: { gymId: counts.gymId, gymName: counts.gymName },
+			});
 		}
 	}
 
@@ -248,14 +296,26 @@ export class NotificationService {
 
 	private async _sendOwnerOnce(
 		ownerUserId: string,
-		note: { type: string; targetKey: string; title: string; body: string },
+		note: {
+			type: string;
+			targetKey: string;
+			title: string;
+			body: string;
+			data?: Record<string, string>;
+		},
 	): Promise<void> {
 		await this._sendUserOnce(ownerUserId, note);
 	}
 
 	private async _sendUserOnce(
 		userId: string,
-		note: { type: string; targetKey: string; title: string; body: string },
+		note: {
+			type: string;
+			targetKey: string;
+			title: string;
+			body: string;
+			data?: Record<string, string>;
+		},
 	): Promise<void> {
 		// Dedup: skip if we already logged this notification.
 		const exists = await this.prisma.notificationLog.findUnique({
@@ -274,7 +334,7 @@ export class NotificationService {
 			tokens: tokens.map((t: { token: string }) => t.token),
 			title: note.title,
 			body: note.body,
-			data: { type: note.type },
+			data: { type: note.type, ...note.data },
 		});
 
 		// Prune dead tokens.
@@ -299,6 +359,7 @@ export class NotificationService {
 		targetKey: string;
 		title: string;
 		body: string;
+		data?: Record<string, string>;
 	}): Promise<void> {
 		try {
 			await this.prisma.notificationLog.create({

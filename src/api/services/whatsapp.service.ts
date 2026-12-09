@@ -93,6 +93,9 @@ function defaultTemplateVariableNames(templateName: string, count: number): stri
 	if (templateName.toLowerCase() === "fee_reminder" && count <= 3) {
 		return ["member_name", "gym_name", "expiry_date"].slice(0, count);
 	}
+	if (templateName.trim().toLowerCase().startsWith("enquiry_") && count <= 3) {
+		return ["enquiry_name", "gym_name", "enquiry_remarks"].slice(0, count);
+	}
 	return birthdayTemplateVariableNames(templateName, count) ?? [];
 }
 
@@ -111,6 +114,11 @@ const SUPPORTED_TEMPLATE_VARIABLE_NAMES = new Set([
 	"member_code",
 	"birthday_date",
 	"birth_date",
+	"enquiry_name",
+	"lead_name",
+	"enquiry_remarks",
+	"remarks",
+	"whatsapp_number",
 ]);
 
 function resolveTemplateVariableNames(
@@ -1387,9 +1395,10 @@ export class WhatsAppService {
 	async sendMessage(
 		gymId: string,
 		ownerId: string,
-		memberId: string,
+		recipientId: string,
 		templateId: string,
 		idempotencyKey: string,
+		recipientType: "member" | "enquiry" = "member",
 	) {
 		await this.assertOwnerGym(gymId, ownerId);
 		const previousAttempt = await client.whatsAppMessage.findUnique({
@@ -1399,20 +1408,34 @@ export class WhatsAppService {
 		if (previousAttempt) {
 			return serializeMessage(previousAttempt);
 		}
-		const [wallet, member, template, settings, gym] = await Promise.all([
+		const [wallet, member, enquiry, template, settings, gym] = await Promise.all([
 			this.ensureWallet(gymId),
-			client.member.findFirst({
-				where: { id: memberId, gymId, isDeleted: false },
-				select: {
-					id: true,
-					name: true,
-					phone: true,
-					membershipCode: true,
-					dateOfBirth: true,
-					currentMembership: { select: { endDate: true } },
-					whatsappConsent: true,
-				},
-			}),
+			recipientType === "member"
+				? client.member.findFirst({
+						where: { id: recipientId, gymId, isDeleted: false },
+						select: {
+							id: true,
+							name: true,
+							phone: true,
+							membershipCode: true,
+							dateOfBirth: true,
+							currentMembership: { select: { endDate: true } },
+							whatsappConsent: true,
+						},
+					})
+				: Promise.resolve(null),
+			recipientType === "enquiry"
+				? client.gymEnquiry.findFirst({
+						where: { id: recipientId, gymId },
+						select: {
+							id: true,
+							name: true,
+							whatsappNumber: true,
+							remarks: true,
+							whatsappOptIn: true,
+						},
+					})
+				: Promise.resolve(null),
 			client.whatsAppTemplate.findFirst({
 				where: { id: templateId, isVisible: true, providerApproved: true },
 			}),
@@ -1423,10 +1446,20 @@ export class WhatsAppService {
 			throw new AppError("Turn on WhatsApp messaging for this gym first.", 409);
 		}
 		if (!member) {
-			throw new AppError("Member not found in this gym.", 404);
+			if (!enquiry) {
+				throw new AppError(
+					recipientType === "member"
+						? "Member not found in this gym."
+						: "Enquiry not found in this gym.",
+					404,
+				);
+			}
 		}
 		if (!template) {
 			throw new AppError("This message template is no longer available.", 409);
+		}
+		if (recipientType === "enquiry" && !template.name.trim().toLowerCase().startsWith("enquiry_")) {
+			throw new AppError("Choose an approved enquiry_* template for this message.", 409);
 		}
 		if (!gym) {
 			throw new AppError("This gym is no longer available.", 404);
@@ -1434,24 +1467,28 @@ export class WhatsAppService {
 		if (template.category === WhatsAppTemplateCategory.AUTHENTICATION) {
 			throw new AppError("Authentication templates cannot be used for member messaging.", 409);
 		}
-		const optedOut =
-			template.category === WhatsAppTemplateCategory.UTILITY
-				? member.whatsappConsent?.utilityOptedOutAt != null
-				: member.whatsappConsent?.marketingOptedOutAt != null;
-		if (optedOut) {
-			throw new AppError("This member has opted out of this type of WhatsApp message.", 409);
-		}
-		const allowed =
-			template.category === WhatsAppTemplateCategory.UTILITY
-				? member.whatsappConsent?.utilityOptIn
-				: member.whatsappConsent?.marketingOptIn;
-		if (!allowed) {
-			throw new AppError(
+		if (member) {
+			const optedOut =
 				template.category === WhatsAppTemplateCategory.UTILITY
-					? "This member has not agreed to receive WhatsApp updates. Record their permission first."
-					: "This member has not agreed to receive WhatsApp offers. Record their permission first.",
-				409,
-			);
+					? member.whatsappConsent?.utilityOptedOutAt != null
+					: member.whatsappConsent?.marketingOptedOutAt != null;
+			if (optedOut) {
+				throw new AppError("This member has opted out of this type of WhatsApp message.", 409);
+			}
+			const allowed =
+				template.category === WhatsAppTemplateCategory.UTILITY
+					? member.whatsappConsent?.utilityOptIn
+					: member.whatsappConsent?.marketingOptIn;
+			if (!allowed) {
+				throw new AppError(
+					template.category === WhatsAppTemplateCategory.UTILITY
+						? "This member has not agreed to receive WhatsApp updates. Record their permission first."
+						: "This member has not agreed to receive WhatsApp offers. Record their permission first.",
+					409,
+				);
+			}
+		} else if (!enquiry?.whatsappOptIn) {
+			throw new AppError("Record the enquiry's WhatsApp follow-up consent before messaging.", 409);
 		}
 		const components = storedTemplateComponents(template.providerComponents);
 		const configuredVariableNames = Array.isArray(template.variableNames)
@@ -1462,31 +1499,39 @@ export class WhatsAppService {
 			components,
 			configuredVariableNames,
 		);
+		const recipientName = member?.name ?? enquiry!.name;
+		const recipientPhone = member?.phone ?? enquiry!.whatsappNumber;
+		const enquiryRemarks = enquiry?.remarks ?? "";
 		const values: Record<string, string> = {
-			name: member.name,
-			member_name: member.name,
+			name: recipientName,
+			member_name: recipientName,
 			gym_name: gym.name,
 			expiry_date:
-				member.currentMembership?.endDate?.toLocaleDateString("en-IN", {
+				member?.currentMembership?.endDate?.toLocaleDateString("en-IN", {
 					day: "2-digit",
 					month: "short",
 					year: "numeric",
 					timeZone: "Asia/Kolkata",
 				}) ?? "",
-			membership_code: String(member.membershipCode),
-			member_code: String(member.membershipCode),
+			membership_code: member ? String(member.membershipCode) : "",
+			member_code: member ? String(member.membershipCode) : "",
 			birthday_date:
-				member.dateOfBirth?.toLocaleDateString("en-IN", {
+				member?.dateOfBirth?.toLocaleDateString("en-IN", {
 					day: "numeric",
 					month: "long",
 					timeZone: "Asia/Kolkata",
 				}) ?? "",
 			birth_date:
-				member.dateOfBirth?.toLocaleDateString("en-IN", {
+				member?.dateOfBirth?.toLocaleDateString("en-IN", {
 					day: "numeric",
 					month: "long",
 					timeZone: "Asia/Kolkata",
 				}) ?? "",
+			enquiry_name: enquiry?.name ?? "",
+			lead_name: enquiry?.name ?? "",
+			enquiry_remarks: enquiryRemarks,
+			remarks: enquiryRemarks,
+			whatsapp_number: enquiry?.whatsappNumber ?? "",
 		};
 		const parameters: string[] = [];
 		for (const name of variableNames) {
@@ -1500,7 +1545,7 @@ export class WhatsAppService {
 			}
 			parameters.push(value);
 		}
-		const phone = normalizeIndianPhone(member.phone);
+		const phone = normalizeIndianPhone(recipientPhone);
 		const price =
 			template.category === WhatsAppTemplateCategory.UTILITY
 				? (settings?.utilityPricePerMessagePaise ?? DEFAULT_UTILITY_PRICE_PAISE)
@@ -1510,12 +1555,12 @@ export class WhatsAppService {
 				data: {
 					gymId,
 					walletId: wallet.id,
-					memberId,
-					memberIdSnapshot: memberId,
+					memberId: member?.id ?? null,
+					memberIdSnapshot: member?.id ?? `enquiry:${enquiry!.id}`,
 					templateId,
 					templateKeySnapshot: template.externalTemplateKey,
 					idempotencyKey,
-					recipientName: member.name,
+					recipientName,
 					recipientPhone: `+${phone}`,
 					category: template.category,
 					provider: provider.name,
@@ -1602,12 +1647,12 @@ export class WhatsAppService {
 						id: messageId,
 						gymId,
 						walletId: wallet.id,
-						memberId,
-						memberIdSnapshot: memberId,
+						memberId: member?.id ?? null,
+						memberIdSnapshot: member?.id ?? `enquiry:${enquiry!.id}`,
 						templateId,
 						templateKeySnapshot: template.externalTemplateKey,
 						idempotencyKey,
-						recipientName: member.name,
+						recipientName,
 						recipientPhone: `+${phone}`,
 						category: template.category,
 						provider: provider.name,

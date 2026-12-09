@@ -67,6 +67,7 @@ model Gym {
   birthdayAutomation             BirthdayAutomation?
   membershipReminderAutomation   MembershipReminderAutomation?
   absentMemberReminderAutomation AbsentMemberReminderAutomation?
+  enquiries                      GymEnquiry[]
 
   @@unique([isDeleted, ownerId])
   @@map("gyms")
@@ -209,6 +210,21 @@ model Membership {
   @@index([endDate])
   @@index([isActive])
   @@map("memberships")
+}
+
+model GymEnquiry {
+  id              String   @id @default(cuid())
+  gymId           String
+  name            String
+  whatsappNumber  String
+  remarks         String?
+  whatsappOptIn   Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  gym             Gym      @relation(fields: [gymId], references: [id], onDelete: Cascade)
+
+  @@index([gymId, createdAt])
+  @@map("gym_enquiries")
 }
 
 model AttendanceLog {
