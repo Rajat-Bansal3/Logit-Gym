@@ -6,19 +6,20 @@ import { enquiryController } from "../../controller/enquiry.controller";
 import { membershipReminderController } from "../../controller/membership-reminder.controller";
 import { whatsAppController } from "../../controller/whatsapp.controller";
 import { authMiddleware } from "../../middleware/auth.middleware";
+import { featurePermissionMiddleware } from "../../middleware/feature-permission.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
 
 const router = Router();
 router.get(
 	"/:gymId/enquiries",
 	authMiddleware,
-	roleMiddleware("OWNER"),
+	featurePermissionMiddleware("enquiries", "read"),
 	catchAsync(enquiryController.getMonth),
 );
 router.post(
 	"/:gymId/enquiries",
 	authMiddleware,
-	roleMiddleware("OWNER"),
+	featurePermissionMiddleware("enquiries", "write"),
 	catchAsync(enquiryController.create),
 );
 router.post(

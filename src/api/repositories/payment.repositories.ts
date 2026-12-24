@@ -1,4 +1,5 @@
 import type { Prisma } from "@/generated/client";
+import { PaymentError, PaymentErrorCode } from "../../shared/errors/payment-errors";
 import type {
 	CreatePaymentInput,
 	CreatePaymentOutput,
@@ -7,40 +8,77 @@ import type {
 import { client } from "../../shared/utils/prisma";
 
 export class PaymentRepository {
-	createPayment = async (gymId: string, data: CreatePaymentInput): Promise<CreatePaymentOutput> => {
+	createPayment = async (
+		gymId: string,
+		data: CreatePaymentInput,
+		createdById: string,
+	): Promise<CreatePaymentOutput> => {
 		console.log("💰 CREATE PAYMENT");
 		console.log("amount:", data.amount);
 		console.log("transactionType:", data.transactionType);
 		console.log("transactionType type:", typeof data.transactionType);
-		const payment = await client.payment.create({
+		return client.$transaction(async (tx) => {
+			const [actor, actorGym] = await Promise.all([
+				tx.user.findUnique({
+					where: { id: createdById },
+					select: { username: true, staffProfile: { select: { fullName: true } } },
+				}),
+				tx.gym.findFirst({
+					where: {
+						id: gymId,
+						OR: [
+							{ ownerId: createdById },
+							{ staffProfiles: { some: { userId: createdById, isActive: true } } },
+						],
+					},
+					select: { id: true },
+				}),
+			]);
+			if (!actor || !actorGym) {
+				throw new PaymentError(
+					PaymentErrorCode.FORBIDDEN,
+					"Finance actor must belong to this gym.",
+				);
+			}
+			const payment = await tx.payment.create({
 			data: {
 				amount: data.amount,
 				paidDate: data.paidDate,
 				...(data.description ? { description: data.description } : null),
 				status: "PAID",
-				gymId: gymId,
+					gymId,
+					createdById,
 				category: data.category,
 				type: data.transactionType,
 			},
 		});
-		await client.gymMetrics.update({
-			where: {
-				gymId: gymId,
-			},
+			await tx.gymMetrics.update({
+				where: { gymId },
 			data: {
 				totalRevenue: {
 					...(data.transactionType === "CREDIT"
-						? {
-								increment: data.amount,
-							}
-						: {
-								decrement: data.amount,
-							}),
+							? { increment: data.amount }
+							: { decrement: data.amount }),
+					},
+				},
+			});
+			await tx.activityLog.create({
+				data: {
+					gymId,
+					actorUserId: createdById,
+					actorName: actor.staffProfile?.fullName ?? actor.username,
+					action: "finance.payment.created",
+					summary: `Recorded a ${data.transactionType.toLowerCase()} payment of ${data.amount}`,
+					metadata: {
+						paymentId: payment.id,
+						amount: data.amount,
+						category: data.category,
+						type: data.transactionType,
 				},
 			},
 		});
-
 		return { id: payment.id };
+		});
 	};
 	getPayments = async (
 		gymId: string,
@@ -124,13 +162,58 @@ export class PaymentRepository {
 			},
 		};
 	};
-	deletePayment = async (paymentId: string, gymId: string): Promise<boolean> => {
-		await client.payment.delete({
+	deletePayment = async (
+		paymentId: string,
+		gymId: string,
+		deletedById: string,
+	): Promise<boolean> => {
+		return client.$transaction(async (tx) => {
+			const [payment, actor, actorGym] = await Promise.all([
+				tx.payment.findFirst({
+					where: { id: paymentId, gymId },
+					select: { id: true, amount: true, category: true, type: true },
+				}),
+				tx.user.findUnique({
+					where: { id: deletedById },
+					select: { username: true, staffProfile: { select: { fullName: true } } },
+				}),
+				tx.gym.findFirst({
 			where: {
-				id: paymentId,
-				gymId: gymId,
+						id: gymId,
+						OR: [
+							{ ownerId: deletedById },
+							{ staffProfiles: { some: { userId: deletedById, isActive: true } } },
+						],
+					},
+					select: { id: true },
+				}),
+			]);
+			if (!actor || !actorGym) {
+				throw new PaymentError(
+					PaymentErrorCode.FORBIDDEN,
+					"Finance actor must belong to this gym.",
+				);
+			}
+			if (!payment) {
+				return false;
+			}
+			await tx.payment.delete({ where: { id: payment.id } });
+			await tx.activityLog.create({
+				data: {
+					gymId,
+					actorUserId: deletedById,
+					actorName: actor.staffProfile?.fullName ?? actor.username,
+					action: "finance.payment.deleted",
+					summary: `Deleted a ${payment.type.toLowerCase()} payment of ${payment.amount}`,
+					metadata: {
+						paymentId: payment.id,
+						amount: payment.amount,
+						category: payment.category,
+						type: payment.type,
+					},
 			},
 		});
 		return true;
+		});
 	};
 }

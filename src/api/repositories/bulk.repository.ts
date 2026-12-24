@@ -1,5 +1,6 @@
 import { createId as cuid } from "@paralleldrive/cuid2";
 import { type CheckInType, Prisma, type PrismaClient } from "../../generated/client";
+import { GymError, GymErrorCode } from "../../shared/errors/gym-errors";
 import type { ValidMember } from "../../shared/types/gym.types";
 import { days } from "../../shared/types/member.types";
 import { computeStreakUpdate, getDayName, getWeekStart } from "../../shared/utils/util_functions";
@@ -411,6 +412,7 @@ export class BulkRepository {
 		gymId: string,
 		members: ValidMember[],
 		gym_username: string,
+		createdById: string,
 	): Promise<{ id: string; membershipCode: number }[]> {
 		if (members.length === 0) {
 			return [];
@@ -429,9 +431,30 @@ export class BulkRepository {
 
 		return this.client.$transaction(
 			async (tx) => {
+				const actor = await tx.user.findUnique({
+					where: { id: createdById },
+					select: {
+						username: true,
+						staffProfile: { select: { fullName: true } },
+					},
+				});
+				const actorGym = await tx.gym.findFirst({
+					where: {
+						id: gymId,
+						OR: [
+							{ ownerId: createdById },
+							{ staffProfiles: { some: { userId: createdById, isActive: true } } },
+						],
+					},
+					select: { id: true },
+				});
+				if (!actor || !actorGym) {
+					throw new GymError(GymErrorCode.FORBIDDEN, "Member creator must belong to this gym.");
+				}
+
 				const insertedMembers = await tx.$queryRaw<{ id: string; membershipCode: number }[]>`
         INSERT INTO members (
-          id, "gymId", name, username, "membershipCode",
+          id, "gymId", name, username, "membershipCode", "createdById",
           phone, email, "dateOfBirth", gender,
           "emergencyContact", weight, height,
           status, "isDeleted", "attendanceAggregate",
@@ -446,6 +469,7 @@ export class BulkRepository {
                 ${m.data.EmployeeName ?? null},
                 ${m.username},
                 ${m.membershipCode},
+                ${createdById},
                 ${m.data.PhoneNumber?.toString() ?? null},
                 ${m.data.Email ?? null},
                 ${m.data.DOB ?? null},
@@ -464,6 +488,25 @@ export class BulkRepository {
 				)}
         RETURNING id, "membershipCode"
       `;
+				const memberByCode = new Map(
+					memberRows.map((member) => [
+						member.membershipCode,
+						member.data.EmployeeName ?? member.username,
+					]),
+				);
+				await tx.activityLog.createMany({
+					data: insertedMembers.map((member) => {
+						const name = memberByCode.get(member.membershipCode) ?? "member";
+						return {
+							gymId,
+							actorUserId: createdById,
+							actorName: actor.staffProfile?.fullName ?? actor.username,
+							action: "member.created",
+							summary: `Created member ${name} through bulk import`,
+							metadata: { memberId: member.id, memberName: name, source: "bulk_import" },
+						};
+					}),
+				});
 
 				const hashedPasswords = await Promise.all(
 					memberRows.map((m) => this.authService.hashPassword(`${m.membershipCode}`.trim())),

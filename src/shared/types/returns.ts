@@ -17,6 +17,14 @@ export const loginReturn = z.object({
 		role: z.enum(UserRole),
 		gymId: z.string().optional(),
 		memberId: z.string().optional(),
+		staffId: z.string().optional(),
+		fullName: z.string().optional(),
+		phone: z.string().nullable().optional(),
+		designation: z.string().optional(),
+		mustChangePassword: z.boolean().optional(),
+		permissions: z
+			.record(z.string(), z.object({ read: z.boolean(), write: z.boolean() }))
+			.optional(),
 	}),
 });
 

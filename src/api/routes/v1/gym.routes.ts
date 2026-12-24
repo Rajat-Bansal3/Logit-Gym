@@ -7,6 +7,8 @@ import { ReferralController } from "../../controller/referral.controller";
 import { authMiddleware } from "../../middleware/auth.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
 import memberRouter from "../v1/member.routes";
+import activityRouter from "./activity.routes";
+import staffRouter from "./staff.routes";
 
 const upload = multer({
 	storage: multer.memoryStorage(),
@@ -23,6 +25,8 @@ const referralController = new ReferralController();
 router.post("/sync-attendances", catchAsync(gymController.syncAttendance));
 router.use(authMiddleware);
 router.use("/:gymId/members", memberRouter);
+router.use("/:gymId/staff", staffRouter);
+router.use("/:gymId/activity", activityRouter);
 router.get("/referrals", roleMiddleware("OWNER"), catchAsync(referralController.getOwnerOverview));
 /**
  * Create a new gym
@@ -36,6 +40,7 @@ router.post(
 router.get("/subscription", roleMiddleware("OWNER"), gymController.getSub);
 router.get("/plans", roleMiddleware("OWNER"), gymController.getPlans);
 router.post("/subscription", roleMiddleware("OWNER"), gymController.createSubscription);
+router.get("/mine", roleMiddleware("OWNER"), catchAsync(gymController.listOwnerGyms));
 router.get("/machine-addons", roleMiddleware("OWNER"), gymController.getMachineAddonStatus);
 
 router.get("/membership-plans", roleMiddleware("OWNER"), gymController.getMembershipPackages);

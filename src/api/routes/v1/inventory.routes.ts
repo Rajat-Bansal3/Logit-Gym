@@ -1,12 +1,15 @@
 import { Router } from "express";
 import { InventoryController } from "../../controller/inventory.controller";
 import { authMiddleware } from "../../middleware/auth.middleware";
-import { roleMiddleware } from "../../middleware/role.middleware";
+import { featurePermissionMiddleware } from "../../middleware/feature-permission.middleware";
 
 const router = Router();
 const controller = new InventoryController();
 
-router.use(authMiddleware, roleMiddleware("OWNER"));
+router.use(authMiddleware);
+router.use((req, res, next) =>
+	featurePermissionMiddleware("inventory", req.method === "GET" ? "read" : "write")(req, res, next),
+);
 
 router.get("/products", controller.listProducts);
 router.post("/products", controller.createProduct);

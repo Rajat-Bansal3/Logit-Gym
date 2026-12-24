@@ -14,12 +14,18 @@ model User {
   password         String
   referralCode     String?         @unique
   role             UserRole
+  mustChangePassword Boolean       @default(false)
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
   gym              Gym[]
   member           Member?
   sentReferrals    OwnerReferral[] @relation("OwnerReferralSender")
   receivedReferral OwnerReferral?  @relation("OwnerReferralRecipient")
+  staffProfile     StaffProfile?
+  createdMembers   Member[]        @relation("MemberCreator")
+  createdSales     Sale[]          @relation("SaleCreator")
+  createdPayments  Payment[]       @relation("PaymentCreator")
+  activityLogs     ActivityLog[]
 
   deviceTokens DeviceToken[]
 
@@ -68,8 +74,10 @@ model Gym {
   membershipReminderAutomation   MembershipReminderAutomation?
   absentMemberReminderAutomation AbsentMemberReminderAutomation?
   enquiries                      GymEnquiry[]
+  staffProfiles                  StaffProfile[]
+  activityLogs                   ActivityLog[]
 
-  @@unique([isDeleted, ownerId])
+  @@index([ownerId, isDeleted])
   @@map("gyms")
 }
 
@@ -145,6 +153,8 @@ model Member {
   transactions        Transaction[]
   weeklyActivities    WeeklyActivity[]
   sales               Sale[]
+  createdById         String?
+  createdBy           User?             @relation("MemberCreator", fields: [createdById], references: [id], onDelete: SetNull)
   whatsappConsent     WhatsAppConsent?
   whatsappMessages    WhatsAppMessage[]
 
@@ -152,6 +162,7 @@ model Member {
   @@unique([gymId, phone])
   @@unique([gymId, email])
   @@index([gymId])
+  @@index([createdById])
   @@index([status])
   @@index([joinDate])
   @@index([email])
@@ -288,12 +299,14 @@ model Payment {
   transactionId          String?               @unique
   saleId                 String?               @unique
   machineAddonPurchaseId String?               @unique
+  createdById            String?
   gym                    Gym                   @relation(fields: [gymId], references: [id], onDelete: Cascade)
   member                 Member?               @relation(fields: [memberId], references: [id], onDelete: Cascade)
   membership             Membership?           @relation(fields: [membershipId], references: [id], onDelete: Cascade)
   transaction            Transaction?          @relation(fields: [transactionId], references: [id])
   sale                   Sale?                 @relation(fields: [saleId], references: [id])
   machineAddonPurchase   MachineAddonPurchase? @relation(fields: [machineAddonPurchaseId], references: [id], onDelete: SetNull)
+  createdBy              User?                 @relation("PaymentCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([memberId])
   @@index([membershipId])
@@ -301,6 +314,7 @@ model Payment {
   @@index([status])
   @@index([dueDate])
   @@index([paidDate])
+  @@index([createdById])
   @@map("payments")
 }
 
@@ -510,9 +524,24 @@ model Settings {
   gyms                Gym[]
 }
 
+model AssistantPolicyConfig {
+  id                String   @id @default("global")
+  version           Int      @default(1)
+  enabled           Boolean  @default(true)
+  minimumConfidence Float    @default(0.7)
+  enabledIntents    String[] @default(["MEMBER_SEARCH", "EXPIRED_MEMBERS", "ATTENDANCE_SUMMARY", "FINANCE_SUMMARY", "GYM_PROFILE"])
+  readOnlyNotice    String   @default("Read-only test assistant. It can view permitted gym data, but cannot change records or send messages. Chat history stays on this device.")
+  updatedBy         String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@map("assistant_policy_configs")
+}
+
 enum UserRole {
   OWNER
   TRAINER
+  STAFF
   MEMBER
 }
 
@@ -591,6 +620,7 @@ model Sale {
   id            String     @id @default(cuid())
   gymId         String
   memberId      String?
+  createdById   String?
   totalAmount   Float      @default(0)
   paymentMethod String     @default("CASH")
   note          String?
@@ -599,12 +629,62 @@ model Sale {
   updatedAt     DateTime   @updatedAt
   gym           Gym        @relation(fields: [gymId], references: [id], onDelete: Cascade)
   member        Member?    @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  createdBy     User?      @relation("SaleCreator", fields: [createdById], references: [id], onDelete: SetNull)
   items         SaleItem[]
   payment       Payment?
 
   @@index([gymId])
   @@index([memberId])
+  @@index([createdById])
   @@map("sales")
+}
+
+model StaffProfile {
+  id            String           @id @default(cuid())
+  gymId         String
+  userId        String           @unique
+  fullName      String
+  designation   String
+  phone         String?
+  isActive      Boolean          @default(true)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  gym           Gym              @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  user          User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permissions   StaffPermission[]
+
+  @@index([gymId, isActive])
+  @@map("staff_profiles")
+}
+
+model StaffPermission {
+  id          String      @id @default(cuid())
+  staffId     String
+  feature     String
+  canRead     Boolean     @default(false)
+  canWrite    Boolean     @default(false)
+  staff       StaffProfile @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@unique([staffId, feature])
+  @@index([staffId])
+  @@map("staff_permissions")
+}
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  gymId       String
+  actorUserId String?
+  actorName   String
+  action      String
+  summary     String
+  metadata    Json     @default("{}")
+  createdAt   DateTime @default(now())
+  gym         Gym      @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  actor       User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([gymId, createdAt])
+  @@index([actorUserId])
+  @@map("activity_logs")
 }
 
 model SaleItem {

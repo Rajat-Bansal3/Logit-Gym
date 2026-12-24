@@ -15,16 +15,28 @@ const createSchema = z.object({
 const sendSchema = z.object({ templateId: z.string().min(1) });
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 
-function ownerContext(req: Request) {
-	if (req.user?.role !== "OWNER") {
-		throw new AppError("Owner authentication required", 401);
+function gymContext(req: Request) {
+	if (!req.user || (req.user.role !== "OWNER" && req.user.role !== "STAFF")) {
+		throw new AppError("Gym owner or staff authentication required", 401);
 	}
-	return { gymId: String(req.params.gymId), ownerId: req.user.id };
+	const gymId = String(req.params.gymId);
+	if (req.user.gymId !== gymId) {
+		throw new AppError("This gym does not belong to your account.", 403);
+	}
+	return { gymId, actorUserId: req.user.userId };
+}
+
+function ownerContext(req: Request) {
+	const context = gymContext(req);
+	if (req.user?.role !== "OWNER") {
+		throw new AppError("Owner authentication required", 403);
+	}
+	return { ...context, ownerId: context.actorUserId };
 }
 
 export class EnquiryController {
 	getMonth = async (req: Request, res: Response) => {
-		const { gymId, ownerId } = ownerContext(req);
+		const { gymId, actorUserId } = gymContext(req);
 		const month = monthSchema.parse(
 			typeof req.query.month === "string"
 				? req.query.month
@@ -36,16 +48,16 @@ export class EnquiryController {
 		);
 		res.json({
 			success: true,
-			data: { enquiries: await enquiryService.listMonth(gymId, ownerId, month), month },
+			data: { enquiries: await enquiryService.listMonth(gymId, actorUserId, month), month },
 		});
 	};
 
 	create = async (req: Request, res: Response) => {
-		const { gymId, ownerId } = ownerContext(req);
+		const { gymId, actorUserId } = gymContext(req);
 		const input = createSchema.parse(req.body);
 		res.status(201).json({
 			success: true,
-			data: await enquiryService.create(gymId, ownerId, {
+			data: await enquiryService.create(gymId, actorUserId, {
 				...input,
 				remarks: input.remarks ?? null,
 			}),

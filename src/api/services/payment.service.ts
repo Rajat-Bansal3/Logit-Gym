@@ -25,9 +25,10 @@ export class PaymentService {
 	async createPayment(
 		gymId: string,
 		data: CreatePaymentInput,
+		createdById: string,
 	): Promise<BaseResponse<CreatePaymentOutput>> {
 		this.logger.debug("createPayment: creating payment");
-		const new_payment = await this.paymentRepository.createPayment(gymId, data);
+		const new_payment = await this.paymentRepository.createPayment(gymId, data, createdById);
 
 		if (!new_payment.id) {
 			throw new PaymentError(PaymentErrorCode.BAD_REQUEST, "error creating payment");
@@ -105,7 +106,7 @@ export class PaymentService {
 			throw new PaymentError(PaymentErrorCode.NOT_FOUND, "Gym not found");
 		}
 
-		const deleted = await this.paymentRepository.deletePayment(paymentId, gymId);
+		const deleted = await this.paymentRepository.deletePayment(paymentId, gymId, user.userId);
 		if (!deleted) {
 			throw new PaymentError(
 				PaymentErrorCode.NOT_FOUND,

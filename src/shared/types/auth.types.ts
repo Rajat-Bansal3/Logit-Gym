@@ -52,6 +52,10 @@ export const registerSchema = z.object({
 		.optional(),
 });
 
+export const selectOwnerGymSchema = z.object({
+	gymId: z.string().trim().min(1),
+});
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 
 export type AccessTokenPayload = z.infer<
@@ -60,6 +64,8 @@ export type AccessTokenPayload = z.infer<
 		role: z.ZodEnum<typeof UserRole>;
 		gymId: z.ZodOptional<z.ZodString>;
 		memberId: z.ZodOptional<z.ZodString>;
+		staffId: z.ZodOptional<z.ZodString>;
+		mustChangePassword: z.ZodOptional<z.ZodBoolean>;
 		userId: z.ZodString;
 		iat: z.ZodNumber;
 		exp: z.ZodNumber;
@@ -74,6 +80,8 @@ const ValidateAccessTokenSchema = z.discriminatedUnion("valid", [
 			role: z.enum(UserRole),
 			gymId: z.string().optional(),
 			memberId: z.string().optional(),
+			staffId: z.string().optional(),
+			mustChangePassword: z.boolean().optional(),
 			userId: z.string(),
 		}),
 	}),
@@ -88,6 +96,8 @@ export const AuthenticatedUserSchema = z.object({
 	role: z.enum(UserRole),
 	gymId: z.string().optional(),
 	memberId: z.string().optional(),
+	staffId: z.string().optional(),
+	mustChangePassword: z.boolean().optional(),
 	userId: z.string(),
 });
 export type AuthenticatedUser = z.infer<typeof AuthenticatedUserSchema>;

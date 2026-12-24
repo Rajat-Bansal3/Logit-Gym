@@ -1,4 +1,4 @@
-import type { PrismaClient, Product, Sale } from "../../generated/client";
+import type { Prisma, PrismaClient, Product, Sale } from "../../generated/client";
 import { GymError, GymErrorCode } from "../../shared/errors/gym-errors";
 import type {
     CreateProductInput,
@@ -10,6 +10,33 @@ import { client } from "../../shared/utils/prisma";
 export class InventoryRepository {
     constructor(private readonly prisma: PrismaClient = client) { }
 
+	private async recordActivity(
+		tx: Prisma.TransactionClient,
+		gymId: string,
+		actorUserId: string,
+		action: string,
+		summary: string,
+		metadata: Prisma.InputJsonObject,
+	) {
+		const actor = await tx.user.findUnique({
+			where: { id: actorUserId },
+			select: { username: true, staffProfile: { select: { fullName: true } } },
+		});
+		if (!actor) {
+			throw new GymError(GymErrorCode.FORBIDDEN, "Inventory actor not found.");
+		}
+		await tx.activityLog.create({
+			data: {
+				gymId,
+				actorUserId,
+				actorName: actor.staffProfile?.fullName ?? actor.username,
+				action,
+				summary,
+				metadata,
+			},
+		});
+	}
+
     // ── Products ──────────────────────────────────────────────────────────────
 
     listProducts(gymId: string): Promise<Product[]> {
@@ -19,15 +46,26 @@ export class InventoryRepository {
         });
     }
 
-    createProduct(gymId: string, data: CreateProductInput): Promise<Product> {
-        return this.prisma.product.create({
-            data: {
-                gymId,
-                name: data.name,
-                price: data.price,
-                quantity: data.quantity,
-                instructions: data.instructions ?? null,
-            },
+    createProduct(gymId: string, data: CreateProductInput, actorUserId: string): Promise<Product> {
+        return this.prisma.$transaction(async (tx) => {
+			const product = await tx.product.create({
+				data: {
+					gymId,
+					name: data.name,
+					price: data.price,
+					quantity: data.quantity,
+					instructions: data.instructions ?? null,
+				},
+			});
+			await this.recordActivity(
+				tx,
+				gymId,
+				actorUserId,
+				"inventory.product.created",
+				`Added product ${product.name}`,
+				{ productId: product.id, name: product.name },
+			);
+			return product;
         });
     }
 
@@ -35,37 +73,85 @@ export class InventoryRepository {
         productId: string,
         gymId: string,
         data: UpdateProductInput,
+		actorUserId: string,
     ): Promise<Product> {
-        const existing = await this.prisma.product.findFirst({
-            where: { id: productId, gymId, isDeleted: false },
-        });
-        if (!existing) throw new GymError(GymErrorCode.NOT_FOUND, "Product not found");
-        return this.prisma.product.update({
-            where: { id: productId },
-            data: {
-                ...(data.name !== undefined && { name: data.name }),
-                ...(data.price !== undefined && { price: data.price }),
-                ...(data.quantity !== undefined && { quantity: data.quantity }),
-                ...(data.instructions !== undefined && { instructions: data.instructions }),
-            },
+		return this.prisma.$transaction(async (tx) => {
+			const existing = await tx.product.findFirst({
+				where: { id: productId, gymId, isDeleted: false },
+			});
+			if (!existing) {
+				throw new GymError(GymErrorCode.NOT_FOUND, "Product not found");
+			}
+			const product = await tx.product.update({
+				where: { id: productId },
+				data: {
+					...(data.name !== undefined && { name: data.name }),
+					...(data.price !== undefined && { price: data.price }),
+					...(data.quantity !== undefined && { quantity: data.quantity }),
+					...(data.instructions !== undefined && { instructions: data.instructions }),
+				},
+			});
+			await this.recordActivity(
+				tx,
+				gymId,
+				actorUserId,
+				"inventory.product.updated",
+				`Updated product ${product.name}`,
+				{ productId: product.id, name: product.name },
+			);
+			return product;
         });
     }
 
-    async deleteProduct(productId: string, gymId: string): Promise<void> {
-        const existing = await this.prisma.product.findFirst({
-            where: { id: productId, gymId, isDeleted: false },
-        });
-        if (!existing) throw new GymError(GymErrorCode.NOT_FOUND, "Product not found");
-        await this.prisma.product.update({
-            where: { id: productId },
-            data: { isDeleted: true },
+    async deleteProduct(productId: string, gymId: string, actorUserId: string): Promise<void> {
+        await this.prisma.$transaction(async (tx) => {
+			const existing = await tx.product.findFirst({
+				where: { id: productId, gymId, isDeleted: false },
+			});
+			if (!existing) {
+				throw new GymError(GymErrorCode.NOT_FOUND, "Product not found");
+			}
+			await tx.product.update({
+				where: { id: productId },
+				data: { isDeleted: true },
+			});
+			await this.recordActivity(
+				tx,
+				gymId,
+				actorUserId,
+				"inventory.product.deleted",
+				`Removed product ${existing.name}`,
+				{ productId: existing.id, name: existing.name },
+			);
         });
     }
 
     // ── Sales ─────────────────────────────────────────────────────────────────
 
-    async createSale(gymId: string, data: CreateSaleInput): Promise<Sale> {
+	async createSale(gymId: string, data: CreateSaleInput, createdById: string): Promise<Sale> {
         return this.prisma.$transaction(async (tx) => {
+			const actor = await tx.user.findUnique({
+				where: { id: createdById },
+				select: {
+					id: true,
+					username: true,
+					staffProfile: { select: { fullName: true } },
+				},
+			});
+			const actorGym = await tx.gym.findFirst({
+				where: {
+					id: gymId,
+					OR: [
+						{ ownerId: createdById },
+						{ staffProfiles: { some: { userId: createdById, isActive: true } } },
+					],
+				},
+				select: { id: true },
+			});
+			if (!actor || !actorGym) {
+				throw new GymError(GymErrorCode.FORBIDDEN, "not your gym");
+			}
+
             // Validate member belongs to this gym (if provided).
             if (data.memberId) {
                 const member = await tx.member.findFirst({
@@ -122,13 +208,37 @@ export class InventoryRepository {
             const sale = await tx.sale.create({
                 data: {
                     gymId,
+					createdById,
                     memberId: data.memberId ?? null,
                     totalAmount,
                     paymentMethod: data.paymentMethod,
                     note: data.note ?? null,
                     items: { create: itemRows },
                 },
-                include: { items: true, member: { select: { id: true, name: true } } },
+				include: {
+					items: true,
+					member: { select: { id: true, name: true } },
+					createdBy: { select: { id: true, username: true } },
+				},
+			});
+			await tx.activityLog.create({
+				data: {
+					gymId,
+					actorUserId: createdById,
+					actorName: actor.staffProfile?.fullName ?? actor.username,
+					action: "inventory.sale.created",
+					summary: `Recorded an inventory sale for ${totalAmount}`,
+					metadata: {
+						saleId: sale.id,
+						totalAmount,
+						memberId: data.memberId ?? null,
+						items: itemRows.map(({ productId, productName, quantity }) => ({
+							productId,
+							productName,
+							quantity,
+						})),
+					},
+				},
             });
 
             // Record the sale in payments + revenue so it appears in finance.
@@ -137,6 +247,7 @@ export class InventoryRepository {
                     gymId,
                     memberId: data.memberId ?? null,
                     saleId: sale.id,
+					createdById,
                     amount: totalAmount,
                     paidDate: new Date(),
                     description: `Inventory sale (${itemRows
@@ -163,18 +274,21 @@ export class InventoryRepository {
             include: {
                 items: true,
                 member: { select: { id: true, name: true } },
+				createdBy: { select: { id: true, username: true } },
             },
         });
     }
 
     /** Undo a sale: restore stock, delete its payment, decrement revenue. */
-    async deleteSale(saleId: string, gymId: string): Promise<void> {
+    async deleteSale(saleId: string, gymId: string, actorUserId: string): Promise<void> {
         await this.prisma.$transaction(async (tx) => {
             const sale = await tx.sale.findFirst({
                 where: { id: saleId, gymId, isDeleted: false },
                 include: { items: true, payment: true },
             });
-            if (!sale) throw new GymError(GymErrorCode.NOT_FOUND, "Sale not found");
+			if (!sale) {
+				throw new GymError(GymErrorCode.NOT_FOUND, "Sale not found");
+			}
 
             // Restore inventory quantities.
             for (const item of sale.items) {
@@ -194,6 +308,14 @@ export class InventoryRepository {
             }
 
             await tx.sale.update({ where: { id: saleId }, data: { isDeleted: true } });
+			await this.recordActivity(
+				tx,
+				gymId,
+				actorUserId,
+				"inventory.sale.deleted",
+				`Reversed an inventory sale for ${sale.totalAmount}`,
+				{ saleId: sale.id, totalAmount: sale.totalAmount },
+			);
         });
     }
 

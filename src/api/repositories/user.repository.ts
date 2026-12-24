@@ -7,6 +7,7 @@ type UserEmailLookup = Prisma.UserGetPayload<{
 		role: true;
 		username: true;
 		password: true;
+		mustChangePassword: true;
 		member: {
 			select: {
 				id: true;
@@ -15,6 +16,23 @@ type UserEmailLookup = Prisma.UserGetPayload<{
 		gym: {
 			select: {
 				id: true;
+			};
+		};
+		staffProfile: {
+			select: {
+				id: true;
+				gymId: true;
+				fullName: true;
+				isActive: true;
+				phone: true;
+				designation: true;
+				permissions: {
+					select: {
+						feature: true;
+						canRead: true;
+						canWrite: true;
+					};
+				};
 			};
 		};
 	};
@@ -38,14 +56,30 @@ export class UserRepository {
 					role: true,
 					username: true,
 					password: true,
+					mustChangePassword: true,
 					member: {
 						select: {
 							id: true,
 						},
 					},
 					gym: {
+						where: { isDeleted: false },
+						orderBy: [{ createdAt: "asc" }, { id: "asc" }],
 						select: {
 							id: true,
+						},
+					},
+					staffProfile: {
+						select: {
+							id: true,
+							gymId: true,
+							fullName: true,
+							isActive: true,
+							phone: true,
+							designation: true,
+							permissions: {
+								select: { feature: true, canRead: true, canWrite: true },
+							},
 						},
 					},
 				},
@@ -75,17 +109,48 @@ export class UserRepository {
 				role: true,
 				username: true,
 				password: true,
+				mustChangePassword: true,
 				member: {
 					select: {
 						id: true,
 					},
 				},
 				gym: {
+					where: { isDeleted: false },
+					orderBy: [{ createdAt: "asc" }, { id: "asc" }],
 					select: {
 						id: true,
 					},
 				},
+				staffProfile: {
+					select: {
+						id: true,
+						gymId: true,
+						fullName: true,
+						isActive: true,
+						phone: true,
+						designation: true,
+						permissions: {
+							select: { feature: true, canRead: true, canWrite: true },
+						},
 			},
+				},
+			},
+		});
+	};
+
+	getPasswordById = async (id: string) => {
+		return this.client.user.findUnique({
+			where: { id },
+			select: { id: true, password: true },
+		});
+	};
+
+	updatePassword = async (id: string, password: string) => {
+		return this.client.user.update({
+			where: { id },
+			data: { password, mustChangePassword: false },
+			select: { id: true },
 		});
 	};
 }

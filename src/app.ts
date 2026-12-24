@@ -58,6 +58,7 @@ export const createApp = () => {
 		});
 	});
 	app.use("/api/v1/auth", require("./api/routes/v1/auth.routes").default);
+	app.use("/api/v1/assistant", require("./api/routes/v1/assistant.routes").default);
 	app.use("/api/v1/admin", require("./api/routes/v1/admin.routes").default);
 	app.use("/api/v1/gym", require("./api/routes/v1/whatsapp.routes").default);
 	app.use("/api/v1/gym", require("./api/routes/v1/gym.routes").default);

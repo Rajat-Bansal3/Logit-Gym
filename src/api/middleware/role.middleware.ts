@@ -4,14 +4,16 @@ import { AuthError, AuthErrorCode } from "../../shared/errors/auth-errors";
 
 export const roleMiddleware = (role: UserRole) => {
 	return (req: Request, _res: Response, next: NextFunction) => {
-		const user = (req as any).user as { role?: string };
+		const user = req.user;
 
 		if (!user?.role) {
-			return new AuthError(AuthErrorCode.UNAUTHORIZED);
+			next(new AuthError(AuthErrorCode.UNAUTHORIZED));
+			return;
 		}
 
 		if (user.role !== role) {
-			return new AuthError(AuthErrorCode.UNAUTHORIZED);
+			next(new AuthError(AuthErrorCode.FORBIDDEN));
+			return;
 		}
 
 		next();

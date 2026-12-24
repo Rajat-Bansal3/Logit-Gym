@@ -178,13 +178,9 @@ export class GymRepository {
 		ownerId: string;
 		isDeleted: boolean;
 	}): Promise<{ id: string } | null> => {
-		return await this.client.gym.findUnique({
-			where: {
-				isDeleted_ownerId: {
-					isDeleted: isDeleted,
-					ownerId: ownerId,
-				},
-			},
+		return await this.client.gym.findFirst({
+			where: { ownerId, isDeleted },
+			orderBy: [{ createdAt: "asc" }, { id: "asc" }],
 			select: {
 				id: true,
 			},

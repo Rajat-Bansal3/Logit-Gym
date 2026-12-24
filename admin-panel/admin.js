@@ -72,10 +72,14 @@ function renderGyms(gyms) {
   document.querySelector("#gyms-table").innerHTML = visibleGyms.map((gym) => {
     const current = gym.currentSubscription;
     const owner = gym.owner.email || gym.owner.username;
+    const ownerGyms = gym.owner.gyms || [];
+    const ownerGymSummary = ownerGyms.map((item) =>
+      `${item.name} (${item.currentSubscription?.plan?.name || item.subscriptionStatus})`,
+    ).join(" · ");
     const state = gym.isDeleted ? "DELETED" : gym.isSuspended ? "SUSPENDED" : gym.subscriptionStatus;
     const freeUsage = `${gym.freeUtilityMessagesUsed} / ${gym.freeUtilityMessagesAllowance}<small>${gym.freeUtilityMessagesRemaining} remaining</small>`;
     const actions = gym.isDeleted ? "-" : `<button class="${gym.isSuspended ? "secondary" : "danger"}" data-gym-status="${escapeHtml(gym.id)}" data-suspended="${!gym.isSuspended}">${gym.isSuspended ? "Restore" : "Suspend"}</button>${current?.status === "TRIALING" ? `<button class="secondary" data-trial="${escapeHtml(gym.id)}">Extend trial</button>` : ""}`;
-    return `<tr><td>${escapeHtml(gym.name)}<small>${escapeHtml(owner)} · joined ${date(gym.createdAt)}</small></td><td>${gym.memberCount}</td><td>${escapeHtml(current?.plan?.name || "-")}</td><td>${escapeHtml(state)}<small>period ends ${date(current?.currentPeriodEnd)}</small></td><td>${freeUsage}</td><td>${money(gym.subscriptionRevenue)}</td><td>${money(gym.gymCollections)}</td><td>${actions}</td></tr>`;
+    return `<tr><td>${escapeHtml(gym.name)}<small>${escapeHtml(owner)} · ${ownerGyms.length} gym${ownerGyms.length === 1 ? "" : "s"} · joined ${date(gym.createdAt)}</small><small>Owner gyms: ${escapeHtml(ownerGymSummary || gym.name)}</small></td><td>${gym.memberCount}</td><td>${escapeHtml(current?.plan?.name || "-")}</td><td>${escapeHtml(state)}<small>period ends ${date(current?.currentPeriodEnd)}</small></td><td>${freeUsage}</td><td>${money(gym.subscriptionRevenue)}</td><td>${money(gym.gymCollections)}</td><td>${actions}</td></tr>`;
   }).join("") || '<tr><td colspan="8">No gyms match this search.</td></tr>';
 }
 

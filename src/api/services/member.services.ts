@@ -3,6 +3,7 @@ import type {
 	CheckInType,
 	Gym,
 	Membership,
+	Package,
 	Payment,
 	Prisma,
 	PrismaClient,
@@ -12,6 +13,7 @@ import { MemberError, MemberErrorCode } from "../../shared/errors/member-errors"
 import type { AuthenticatedUser, ChangePasswordMember } from "../../shared/types/auth.types";
 import type { bulkAddMembers, ValidMember } from "../../shared/types/gym.types";
 import {
+	type GymMarkAttendance,
 	type ListMembersQuery,
 	type MarkAttendance,
 	type MemberToMachine,
@@ -251,9 +253,12 @@ export class MemberService {
 	async onboardMember(
 		gymId: string,
 		data: OnboardMember,
-		_user: AuthenticatedUser,
+		user: AuthenticatedUser,
 		image?: string,
 	): Promise<BaseResponse<{ memberId: string; membershipCode: number }>> {
+		if (user.gymId !== gymId) {
+			throw new GymError(GymErrorCode.FORBIDDEN, "not your gym");
+		}
 		this.logger.debug("onboardMember: checking for conflicts", { gymId });
 		const gym = await this.gymRepository.findById({ gymId, isDeleted: false });
 		if (!gym) {
@@ -263,7 +268,7 @@ export class MemberService {
 		if (existingPhone?.isDeleted) {
 			// Re-adding a previously deleted member restores their record (and its
 			// history) instead of creating a conflicting duplicate row.
-			return this.reactivateDeletedMember(gym.id, existingPhone.id, data, image);
+			return this.reactivateDeletedMember(gym.id, existingPhone.id, data, user, image);
 		}
 		if (existingPhone) {
 			throw new MemberError(
@@ -318,6 +323,7 @@ export class MemberService {
 			data,
 			gym.owner.username,
 			membershipPackage,
+			user.userId,
 			image,
 		);
 
@@ -368,10 +374,11 @@ export class MemberService {
 		gymId: string,
 		memberId: string,
 		data: OnboardMember,
+		user: AuthenticatedUser,
 		image?: string,
 	): Promise<BaseResponse<{ memberId: string; membershipCode: number }>> {
 		const member = await this.memberRepository.findByIdAndGym(memberId, gymId);
-		if (!member || !member.isDeleted) {
+		if (!member?.isDeleted) {
 			throw new MemberError(MemberErrorCode.NOT_FOUND, "Member not found");
 		}
 
@@ -388,7 +395,7 @@ export class MemberService {
 			}
 		}
 
-		let membershipPackage;
+		let membershipPackage: Package | undefined;
 		if (!activeMembershipId) {
 			if (!data.packageId || !data.membershipStartDate) {
 				throw new MemberError(
@@ -396,10 +403,11 @@ export class MemberService {
 					"This member was previously deleted and has no active membership. Select a membership plan to set a new expiry date.",
 				);
 			}
-			membershipPackage = await this.gymRepository.getMembershipPackage(gymId, data.packageId);
-			if (!membershipPackage) {
+			const selectedPackage = await this.gymRepository.getMembershipPackage(gymId, data.packageId);
+			if (!selectedPackage) {
 				throw new MemberError(MemberErrorCode.BAD_REQUEST, "Plan with planId doesnt exists");
 			}
+			membershipPackage = selectedPackage;
 		}
 
 		const restored = await this.memberRepository.restoreDeletedMember(
@@ -408,6 +416,7 @@ export class MemberService {
 			data,
 			activeMembershipId,
 			membershipPackage,
+			user.userId,
 			image,
 		);
 
@@ -741,6 +750,43 @@ export class MemberService {
 		};
 	}
 
+	async markAttendanceForGymMember(
+		memberId: string,
+		gymId: string,
+		data: GymMarkAttendance,
+		actor: AuthenticatedUser,
+	): Promise<BaseResponse<{ type: CheckInType; timestamp: Date }>> {
+		const member = await this.memberRepository.getMemberDashboard(memberId);
+		if (!member || member.gymId !== gymId) {
+			throw new MemberError(MemberErrorCode.NOT_FOUND, "Member not found in this gym.");
+		}
+		if (member.isDeleted) {
+			throw new MemberError(MemberErrorCode.FORBIDDEN, "This member account has been deleted.");
+		}
+		const membership = member.currentMembership;
+		if (
+			!membership?.isActive ||
+			membership.isDeleted ||
+			membership.isPaused ||
+			(membership.endDate !== null && membership.endDate <= new Date())
+		) {
+			throw new MemberError(
+				MemberErrorCode.FORBIDDEN,
+				"An active membership is required to check in.",
+			);
+		}
+		const log = await this.memberRepository.markAttendance(
+			member,
+			data.day,
+			actor.staffId ? { userId: actor.userId, staffId: actor.staffId } : undefined,
+		);
+		return {
+			message: "Checked in successfully",
+			success: true,
+			data: { type: log.type, timestamp: log.timestamp },
+		};
+	}
+
 	async getGymOverviewReport(
 		gymId: string,
 		query: ReportQuery,
@@ -788,9 +834,12 @@ export class MemberService {
 			data: report,
 		};
 	}
-	async getMemberAttendance(memberId: string): Promise<BaseResponse<MemberAttendanceOut>> {
+	async getMemberAttendance(
+		memberId: string,
+		gymId?: string,
+	): Promise<BaseResponse<MemberAttendanceOut>> {
 		this.logger.debug("getMemberattendance completed", memberId);
-		const attendance = await this.memberRepository.getMemberattendance(memberId);
+		const attendance = await this.memberRepository.getMemberattendance(memberId, gymId);
 		return {
 			message: "attendances fetched successfully",
 			success: true,
@@ -890,7 +939,10 @@ export class MemberService {
 			data: occupancy,
 		};
 	}
-	async getMemberMembership(memberId: string): Promise<
+	async getMemberMembership(
+		memberId: string,
+		gymId: string,
+	): Promise<
 		BaseResponse<
 			Prisma.MembershipGetPayload<{
 				include: {
@@ -899,7 +951,7 @@ export class MemberService {
 			}>[]
 		>
 	> {
-		const membership = await this.memberRepository.getMemberMembership(memberId);
+		const membership = await this.memberRepository.getMemberMembership(memberId, gymId);
 		return {
 			message: "memberships fetched successfully",
 			success: true,
@@ -910,6 +962,7 @@ export class MemberService {
 		memberId: string,
 		gymId: string,
 		data: CreateMemberMembershipInput,
+		user: AuthenticatedUser,
 	): Promise<BaseResponse<null>> {
 		const member = await this.memberRepository.findByIdAndGym(memberId, gymId);
 		if (!member || member.isDeleted) {
@@ -943,8 +996,10 @@ export class MemberService {
 
 		const membership = await this.memberRepository.createMemberMembership(
 			memberId,
+			gymId,
 			data,
 			membershipPackage,
+			user.userId,
 			previousMembership,
 		);
 		if (data.isMachine && data.serialNumber && membership.endDate) {
@@ -970,7 +1025,7 @@ export class MemberService {
 		memberId: string,
 		gymId: string,
 		membershipId: string,
-		_user: AuthenticatedUser,
+		user: AuthenticatedUser,
 	): Promise<BaseResponse<null>> {
 		const member = await this.memberRepository.findByIdAndGym(memberId, gymId);
 		if (!member || member.isDeleted) {
@@ -989,7 +1044,7 @@ export class MemberService {
 		}
 
 		// added: check if there are multiple memberships before allowing deletion
-		const memberships = await this.memberRepository.getMemberMembership(memberId);
+		const memberships = await this.memberRepository.getMemberMembership(memberId, gymId);
 		if (memberships.length <= 1) {
 			throw new MemberError(
 				MemberErrorCode.BAD_REQUEST,
@@ -1001,6 +1056,9 @@ export class MemberService {
 		const restoredEndDate = await this.memberRepository.deleteMemberMembership(
 			memberId,
 			membershipId,
+			gymId,
+			user.userId,
+			member.name,
 		);
 
 		const serialNumbers = this.memberSerialNumbers(member);
@@ -1337,7 +1395,7 @@ export class MemberService {
 	async bulkOnboardExcelMembers(
 		gymId: string,
 		members: bulkAddMembers,
-		_user: AuthenticatedUser,
+		user: AuthenticatedUser,
 	): Promise<
 		BaseResponse<{
 			count: number;
@@ -1353,6 +1411,9 @@ export class MemberService {
 			gymId,
 			count: members.length,
 		});
+		if (user.gymId !== gymId) {
+			throw new GymError(GymErrorCode.FORBIDDEN, "not your gym");
+		}
 
 		const gym = await this.gymRepository.findById({ gymId, isDeleted: false });
 		if (!gym) {
@@ -1446,6 +1507,7 @@ export class MemberService {
 			gymId,
 			valid,
 			gym.owner.username,
+			user.userId,
 		);
 
 		const memberIdByCode = new Map(

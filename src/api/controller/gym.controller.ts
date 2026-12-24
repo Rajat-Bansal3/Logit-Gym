@@ -70,6 +70,37 @@ export class GymController {
 		}
 	};
 
+	listOwnerGyms = async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			if (req.user?.role !== "OWNER") {
+				throw new GymError(GymErrorCode.FORBIDDEN, "Owner account required.");
+			}
+			const gyms = await client.gym.findMany({
+				where: { ownerId: req.user.userId, isDeleted: false },
+				orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+				select: {
+					id: true,
+					name: true,
+					subscriptionStatus: true,
+					currentSubscription: {
+						select: {
+							status: true,
+							currentPeriodEnd: true,
+							plan: { select: { name: true } },
+						},
+					},
+				},
+			});
+			res.status(200).json({
+				message: "Owner gyms fetched successfully",
+				success: true,
+				data: gyms,
+			});
+		} catch (error) {
+			next(error);
+		}
+	};
+
 	updateGym = async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			this.logger.debug("updateGym: request received", {

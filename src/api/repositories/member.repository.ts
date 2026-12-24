@@ -318,6 +318,7 @@ export class MemberRepository {
 		input: OnboardMember,
 		gym_username: string,
 		membershipPackage: Package,
+		createdById: string,
 		image?: string,
 	): Promise<MemberWithDetails> {
 		const startDate = input.membershipStartDate;
@@ -328,12 +329,26 @@ export class MemberRepository {
 
 		return this.prisma.$transaction(
 			async (tx) => {
+				const actorGym = await tx.gym.findFirst({
+					where: {
+						id: gymId,
+						OR: [
+							{ ownerId: createdById },
+							{ staffProfiles: { some: { userId: createdById, isActive: true } } },
+						],
+					},
+					select: { id: true },
+				});
+				if (!actorGym) {
+					throw new MemberError(MemberErrorCode.FORBIDDEN, "not your gym");
+				}
 				const username = `${gym_username}_${lastCode}`.trim().toLowerCase().replace(" ", "_");
 				const password = `${lastCode}`.trim();
 
 				const member = await tx.member.create({
 					data: {
 						gymId,
+						createdById,
 						name: input.name,
 						username: username,
 						...(input.address && { address: input.address }),
@@ -396,6 +411,7 @@ export class MemberRepository {
 						gymId,
 						memberId: member.id,
 						membershipId: membership.id,
+						createdById,
 						category: "Membership",
 						paidDate: new Date(),
 						type: "CREDIT",
@@ -413,6 +429,37 @@ export class MemberRepository {
 				});
 				await tx.memberMetrics.create({
 					data: { memberId: member.id, paymentStatus: "PAID" },
+				});
+				const creator = await tx.user.findUniqueOrThrow({
+					where: { id: createdById },
+					select: {
+						username: true,
+						staffProfile: { select: { fullName: true } },
+					},
+				});
+				await tx.activityLog.create({
+					data: {
+						gymId,
+						actorUserId: createdById,
+						actorName: creator.staffProfile?.fullName ?? creator.username,
+						action: "member.created",
+						summary: `Created member ${member.name}`,
+						metadata: { memberId: member.id, memberName: member.name },
+					},
+				});
+				await tx.activityLog.create({
+					data: {
+						gymId,
+						actorUserId: createdById,
+						actorName: creator.staffProfile?.fullName ?? creator.username,
+						action: "finance.membership.created",
+						summary: `Created a membership for ${member.name}`,
+						metadata: {
+							memberId: member.id,
+							membershipId: membership.id,
+							amount: membershipPackage.amount,
+						},
+					},
 				});
 
 				const updated = await tx.member.update({
@@ -500,6 +547,7 @@ export class MemberRepository {
 			};
 		}>,
 		day: daysEnumType,
+		activityActor?: { userId: string; staffId?: string },
 	): Promise<AttendanceLog> {
 		return this.prisma.$transaction(async (tx) => {
 			const log = await tx.attendanceLog.create({
@@ -590,6 +638,30 @@ export class MemberRepository {
 				create: { gymId: member.gymId, date: dateOnly, hour, count: 1 },
 				update: { count: { increment: 1 } },
 			});
+
+			if (activityActor?.staffId) {
+				const staffProfile = await tx.staffProfile.findFirst({
+					where: {
+						id: activityActor.staffId,
+						userId: activityActor.userId,
+						gymId: member.gymId,
+						isActive: true,
+					},
+					select: { fullName: true },
+				});
+				if (staffProfile) {
+					await tx.activityLog.create({
+						data: {
+							gymId: member.gymId,
+							actorUserId: activityActor.userId,
+							actorName: staffProfile.fullName,
+							action: "attendance.member.checked_in",
+							summary: `Checked in ${member.name}`,
+							metadata: { memberId: member.id, attendanceId: log.id },
+						},
+					});
+				}
+			}
 
 			return log;
 		});
@@ -823,10 +895,11 @@ export class MemberRepository {
 			})),
 		};
 	}
-	async getMemberattendance(memberId: string): Promise<MemberAttendanceOut> {
+	async getMemberattendance(memberId: string, gymId?: string): Promise<MemberAttendanceOut> {
 		return await this.prisma.attendanceLog.findMany({
 			where: {
 				memberId: memberId,
+				...(gymId && { member: { gymId } }),
 			},
 			include: {
 				member: {
@@ -965,7 +1038,10 @@ export class MemberRepository {
 			},
 		});
 	}
-	async getMemberMembership(memberId: string): Promise<
+	async getMemberMembership(
+		memberId: string,
+		gymId: string,
+	): Promise<
 		Prisma.MembershipGetPayload<{
 			include: {
 				payments: true;
@@ -976,6 +1052,7 @@ export class MemberRepository {
 			where: {
 				memberId: memberId,
 				isDeleted: false,
+				member: { gymId },
 			},
 			include: {
 				payments: true,
@@ -999,12 +1076,36 @@ export class MemberRepository {
 	}
 	async createMemberMembership(
 		memberId: string,
+		gymId: string,
 		data: CreateMemberMembershipInput,
 		membershipPackage: Package,
+		createdById: string,
 		currentMembership?: Membership,
 	) {
 		const newMembership = await this.prisma.$transaction(
 			async (tx) => {
+				const [actor, actorGym] = await Promise.all([
+					tx.user.findUnique({
+						where: { id: createdById },
+						select: {
+							username: true,
+							staffProfile: { select: { fullName: true } },
+						},
+					}),
+					tx.gym.findFirst({
+						where: {
+							id: gymId,
+							OR: [
+								{ ownerId: createdById },
+								{ staffProfiles: { some: { userId: createdById, isActive: true } } },
+							],
+						},
+						select: { id: true },
+					}),
+				]);
+				if (!actor || !actorGym) {
+					throw new MemberError(MemberErrorCode.FORBIDDEN, "not your gym");
+				}
 				const newMembership = await tx.membership.create({
 					data: {
 						memberId: memberId,
@@ -1019,6 +1120,7 @@ export class MemberRepository {
 							select: {
 								gymId: true,
 								membershipCode: true,
+								name: true,
 							},
 						},
 					},
@@ -1057,8 +1159,23 @@ export class MemberRepository {
 						memberId: memberId,
 						membershipId: newMembership.id,
 						gymId: newMembership.member.gymId,
+						createdById,
 						type: "CREDIT",
 						category: "Membership",
+					},
+				});
+				await tx.activityLog.create({
+					data: {
+						gymId: newMembership.member.gymId,
+						actorUserId: createdById,
+						actorName: actor.staffProfile?.fullName ?? actor.username,
+						action: "finance.membership.created",
+						summary: `Created a membership for ${newMembership.member.name}`,
+						metadata: {
+							memberId,
+							membershipId: newMembership.id,
+							amount: membershipPackage.amount,
+						},
 					},
 				});
 				return newMembership;
@@ -1069,8 +1186,33 @@ export class MemberRepository {
 		);
 		return newMembership;
 	}
-	async deleteMemberMembership(memberId: string, membershipId: string) {
+	async deleteMemberMembership(
+		memberId: string,
+		membershipId: string,
+		gymId: string,
+		deletedById: string,
+		memberName: string,
+	) {
 		return this.prisma.$transaction(async (tx) => {
+			const [actor, actorGym] = await Promise.all([
+				tx.user.findUnique({
+					where: { id: deletedById },
+					select: { username: true, staffProfile: { select: { fullName: true } } },
+				}),
+				tx.gym.findFirst({
+					where: {
+						id: gymId,
+						OR: [
+							{ ownerId: deletedById },
+							{ staffProfiles: { some: { userId: deletedById, isActive: true } } },
+						],
+					},
+					select: { id: true },
+				}),
+			]);
+			if (!actor || !actorGym) {
+				throw new MemberError(MemberErrorCode.FORBIDDEN, "not your gym");
+			}
 			await tx.membership.update({
 				where: {
 					id: membershipId,
@@ -1109,6 +1251,16 @@ export class MemberRepository {
 					data: { currentMembershipId: latest?.id ?? null },
 				});
 			}
+			await tx.activityLog.create({
+				data: {
+					gymId,
+					actorUserId: deletedById,
+					actorName: actor.staffProfile?.fullName ?? actor.username,
+					action: "finance.membership.deleted",
+					summary: `Deleted a membership for ${memberName}`,
+					metadata: { memberId, membershipId },
+				},
+			});
 
 			return latest?.endDate ?? null;
 		});
@@ -1143,10 +1295,26 @@ export class MemberRepository {
 		input: OnboardMember,
 		activeMembershipId: string | null,
 		membershipPackage?: Package,
+		createdById?: string,
 		image?: string,
 	): Promise<MemberWithDetails> {
 		return this.prisma.$transaction(
 			async (tx) => {
+				if (createdById) {
+					const actorGym = await tx.gym.findFirst({
+						where: {
+							id: gymId,
+							OR: [
+								{ ownerId: createdById },
+								{ staffProfiles: { some: { userId: createdById, isActive: true } } },
+							],
+						},
+						select: { id: true },
+					});
+					if (!actorGym) {
+						throw new MemberError(MemberErrorCode.FORBIDDEN, "not your gym");
+					}
+				}
 				await tx.member.update({
 					where: { id: memberId },
 					data: {
@@ -1167,6 +1335,7 @@ export class MemberRepository {
 						...(image !== undefined && { avatarUrl: image }),
 						isDeleted: false,
 						status: "ACTIVE",
+						...(createdById && { createdById }),
 					},
 				});
 
@@ -1208,6 +1377,7 @@ export class MemberRepository {
 							gymId,
 							memberId,
 							membershipId: membership.id,
+							...(createdById && { createdById }),
 							category: "Membership",
 							paidDate: new Date(),
 							type: "CREDIT",
@@ -1233,10 +1403,46 @@ export class MemberRepository {
 					});
 				}
 
-				return tx.member.findUniqueOrThrow({
+				const restored = await tx.member.findUniqueOrThrow({
 					where: { id: memberId },
 					include: memberWithDetails,
 				});
+				if (createdById) {
+					const creator = await tx.user.findUniqueOrThrow({
+						where: { id: createdById },
+						select: {
+							username: true,
+							staffProfile: { select: { fullName: true } },
+						},
+					});
+					await tx.activityLog.create({
+						data: {
+							gymId,
+							actorUserId: createdById,
+							actorName: creator.staffProfile?.fullName ?? creator.username,
+							action: "member.created",
+							summary: `Restored member ${restored.name}`,
+							metadata: { memberId: restored.id, memberName: restored.name, restored: true },
+						},
+					});
+					if (membershipPackage) {
+						await tx.activityLog.create({
+							data: {
+								gymId,
+								actorUserId: createdById,
+								actorName: creator.staffProfile?.fullName ?? creator.username,
+								action: "finance.membership.created",
+								summary: `Created a membership for ${restored.name}`,
+								metadata: {
+									memberId: restored.id,
+									membershipId: restored.currentMembershipId,
+									amount: membershipPackage.amount,
+								},
+							},
+						});
+					}
+				}
+				return restored;
 			},
 			{ timeout: 10000, maxWait: 10000 },
 		);
@@ -1254,7 +1460,9 @@ export class MemberRepository {
 		});
 	}
 	async createMemberMachines(machineId: string[], memberId: string) {
-		if (machineId.length === 0) return;
+		if (machineId.length === 0) {
+			return;
+		}
 		await this.prisma.memberMachine.createMany({
 			data: machineId.map((id) => ({
 				assignedAt: new Date(),

@@ -34,18 +34,25 @@ function normalizeIndianPhone(value: string) {
 }
 
 export class EnquiryService {
-	private async assertOwnerGym(gymId: string, ownerId: string) {
+	private async assertGymAccess(gymId: string, actorUserId: string) {
 		const gym = await client.gym.findFirst({
-			where: { id: gymId, ownerId, isDeleted: false },
+			where: {
+				id: gymId,
+				isDeleted: false,
+				OR: [
+					{ ownerId: actorUserId },
+					{ staffProfiles: { some: { userId: actorUserId, isActive: true } } },
+				],
+			},
 			select: { id: true },
 		});
 		if (!gym) {
-			throw new AppError("Gym not found or you do not have access to it.", 404);
+			throw new AppError("Gym not found or you do not have access to it.", 403);
 		}
 	}
 
-	async listMonth(gymId: string, ownerId: string, month: string) {
-		await this.assertOwnerGym(gymId, ownerId);
+	async listMonth(gymId: string, actorUserId: string, month: string) {
+		await this.assertGymAccess(gymId, actorUserId);
 		const bounds = monthBounds(month);
 		return client.gymEnquiry.findMany({
 			where: { gymId, createdAt: { gte: bounds.start, lt: bounds.end } },
@@ -55,7 +62,7 @@ export class EnquiryService {
 
 	async create(
 		gymId: string,
-		ownerId: string,
+		actorUserId: string,
 		input: {
 			name: string;
 			whatsappNumber: string;
@@ -63,15 +70,36 @@ export class EnquiryService {
 			whatsappOptIn: boolean;
 		},
 	) {
-		await this.assertOwnerGym(gymId, ownerId);
-		return client.gymEnquiry.create({
-			data: {
-				gymId,
-				name: input.name.trim(),
-				whatsappNumber: normalizeIndianPhone(input.whatsappNumber),
-				remarks: input.remarks?.trim() || null,
-				whatsappOptIn: input.whatsappOptIn,
-			},
+		await this.assertGymAccess(gymId, actorUserId);
+		return client.$transaction(async (tx) => {
+			const [actor, enquiry] = await Promise.all([
+				tx.user.findUnique({
+					where: { id: actorUserId },
+					select: { username: true, staffProfile: { select: { fullName: true } } },
+				}),
+				tx.gymEnquiry.create({
+					data: {
+						gymId,
+						name: input.name.trim(),
+						whatsappNumber: normalizeIndianPhone(input.whatsappNumber),
+						remarks: input.remarks?.trim() || null,
+						whatsappOptIn: input.whatsappOptIn,
+					},
+				}),
+			]);
+			if (actor?.staffProfile) {
+				await tx.activityLog.create({
+					data: {
+						gymId,
+						actorUserId,
+						actorName: actor.staffProfile.fullName,
+						action: "enquiry.created",
+						summary: `Added enquiry for ${enquiry.name}`,
+						metadata: { enquiryId: enquiry.id },
+					},
+				});
+			}
+			return enquiry;
 		});
 	}
 }

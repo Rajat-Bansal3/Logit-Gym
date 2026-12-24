@@ -36,6 +36,8 @@ router.post("/plans", catchAsync(controller.createPlan));
 router.patch("/plans/:planId", catchAsync(controller.setPlanActive));
 router.get("/billing", catchAsync(controller.getBilling));
 router.get("/referrals", catchAsync(controller.getReferrals));
+router.get("/assistant/policy", catchAsync(controller.getAssistantPolicy));
+router.put("/assistant/policy", catchAsync(controller.updateAssistantPolicy));
 router.post("/refunds", catchAsync(controller.requestRefund));
 router.get("/whatsapp", catchAsync(whatsAppAdminController.getData));
 router.put("/whatsapp/settings", catchAsync(whatsAppAdminController.setSettings));

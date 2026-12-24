@@ -17,9 +17,14 @@ import {
 	gymStatusInputSchema,
 	refundInputSchema,
 } from "../services/admin.service";
+import {
+	AssistantPolicyService,
+	updateAssistantPolicySchema,
+} from "../services/assistant-policy.service";
 
 const planStatusSchema = z.object({ isActive: z.boolean() });
 const service = new AdminService();
+const assistantPolicyService = new AssistantPolicyService();
 
 export class AdminController {
 	getOverview = async (_req: Request, res: Response) => res.json(await service.getOverview());
@@ -83,6 +88,16 @@ export class AdminController {
 	getReferrals = async (req: Request, res: Response) => {
 		const { page, limit } = adminReferralQuerySchema.parse(req.query);
 		res.json(await service.getReferrals(page, limit));
+	};
+	getAssistantPolicy = async (_req: Request, res: Response) => {
+		res.json(await assistantPolicyService.getPolicy());
+	};
+	updateAssistantPolicy = async (req: Request, res: Response) => {
+		if (!req.user) {
+			throw new AuthError(AuthErrorCode.UNAUTHORIZED);
+		}
+		const input = updateAssistantPolicySchema.parse(req.body);
+		res.json(await assistantPolicyService.updatePolicy(input, req.user.id));
 	};
 	createPlan = async (req: Request, res: Response) => {
 		res.status(201).json(await service.createPlan(adminPlanInputSchema.parse(req.body)));

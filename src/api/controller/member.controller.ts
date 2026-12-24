@@ -4,6 +4,7 @@ import { MemberError, MemberErrorCode } from "../../shared/errors/member-errors"
 import { machineDataSchema } from "../../shared/types/machine.types";
 import {
 	deleteMemberSchema,
+	gymMarkAttendanceSchema,
 	listMembersQuerySchema,
 	markAttendanceSchema,
 	memberToMachineSchema,
@@ -398,8 +399,34 @@ export class MemberController {
 			if (!memberId || Array.isArray(memberId)) {
 				throw new MemberError(MemberErrorCode.BAD_REQUEST, "memberId is required");
 			}
-			const attendances = await this.memberService.getMemberAttendance(memberId);
+			const attendances = await this.memberService.getMemberAttendance(memberId, user.gymId);
 			res.status(200).json(attendances);
+		} catch (error) {
+			next(error);
+		}
+	};
+	markGymMemberAttendance = async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const user = req.user;
+			const { gymId, memberId } = req.params;
+			if (
+				!user?.gymId ||
+				!gymId ||
+				Array.isArray(gymId) ||
+				user.gymId !== gymId ||
+				!memberId ||
+				Array.isArray(memberId)
+			) {
+				throw new MemberError(MemberErrorCode.FORBIDDEN, "access to this gym is forbidden");
+			}
+			const data = gymMarkAttendanceSchema.parse(req.body);
+			const result = await this.memberService.markAttendanceForGymMember(
+				memberId,
+				gymId,
+				data,
+				user,
+			);
+			res.status(201).json(result);
 		} catch (error) {
 			next(error);
 		}
@@ -495,7 +522,7 @@ export class MemberController {
 			if (!user?.gymId || !memberId || Array.isArray(memberId)) {
 				throw new MemberError(MemberErrorCode.BAD_REQUEST, "memberId not found");
 			}
-			const membership = await this.memberService.getMemberMembership(memberId);
+			const membership = await this.memberService.getMemberMembership(memberId, user.gymId);
 			res.status(200).json(membership);
 		} catch (error) {
 			this.logger.error("getMemberMembership req errored", error);
@@ -515,6 +542,7 @@ export class MemberController {
 				memberId,
 				user.gymId,
 				data,
+				user,
 			);
 			res.status(200).json(membership);
 		} catch (error) {

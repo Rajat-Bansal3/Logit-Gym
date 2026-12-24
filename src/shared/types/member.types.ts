@@ -2,13 +2,19 @@ import { z } from "zod";
 import { MemberStatus } from "../../generated/enums";
 
 const multipartBoolean = z.preprocess((value) => {
-	if (value === "true") return true;
-	if (value === "false") return false;
+	if (value === "true") {
+		return true;
+	}
+	if (value === "false") {
+		return false;
+	}
 	return value;
 }, z.boolean());
 
 const multipartStringArray = z.preprocess((value) => {
-	if (typeof value !== "string") return value;
+	if (typeof value !== "string") {
+		return value;
+	}
 
 	try {
 		return JSON.parse(value);
@@ -26,7 +32,8 @@ export const days = [
 	"friday",
 	"saturday",
 ] as const;
-export const onboardMemberSchema = z.object({
+export const onboardMemberSchema = z
+	.object({
 	name: z.string().min(1),
 	dateOfBirth: z.coerce.date().optional(),
 	address: z.string().optional(),
@@ -51,7 +58,8 @@ export const onboardMemberSchema = z.object({
 	IsCardUpload: multipartBoolean.optional(),
 	IsFaceUpload: multipartBoolean.optional(),
 	IsFPUpload: multipartBoolean.optional(),
-}).superRefine((data, ctx) => {
+	})
+	.superRefine((data, ctx) => {
 	if (data.isMachine && !data.serialNumbers?.length) {
 		ctx.addIssue({
 			code: "custom",
@@ -117,6 +125,7 @@ export const markAttendanceSchema = z.object({
 	gym_hash: z.string().min(1).trim(),
 	day: daysEnum,
 });
+export const gymMarkAttendanceSchema = z.object({ day: daysEnum });
 
 export const reportQuerySchema = z.object({
 	from: z.coerce.date().optional(),
@@ -134,5 +143,6 @@ export type RestrictEntry = z.infer<typeof restrictEntrySchema>;
 export type PauseMembership = z.infer<typeof pauseMembershipSchema>;
 export type ListMembersQuery = z.infer<typeof listMembersQuerySchema>;
 export type MarkAttendance = z.infer<typeof markAttendanceSchema>;
+export type GymMarkAttendance = z.infer<typeof gymMarkAttendanceSchema>;
 export type ReportQuery = z.infer<typeof reportQuerySchema>;
 export type daysEnumType = z.infer<typeof daysEnum>;

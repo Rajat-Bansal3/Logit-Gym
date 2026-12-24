@@ -99,6 +99,41 @@ export const adminMemberDeletionSchema = z.discriminatedUnion("deleteAll", [
 ]);
 
 export class AdminService {
+	private getOwnerGymPortfolios = async (ownerIds: string[]) => {
+		if (ownerIds.length === 0) {
+			return new Map();
+		}
+		const gyms = await client.gym.findMany({
+			where: { ownerId: { in: ownerIds }, isDeleted: false },
+			orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+			select: {
+				ownerId: true,
+				id: true,
+				name: true,
+				subscriptionStatus: true,
+				currentSubscription: {
+					select: {
+						status: true,
+						currentPeriodEnd: true,
+						plan: { select: { name: true } },
+					},
+				},
+			},
+		});
+		const grouped = new Map<string, typeof gyms>();
+		for (const gym of gyms) {
+			const portfolio = grouped.get(gym.ownerId) ?? [];
+			portfolio.push(gym);
+			grouped.set(gym.ownerId, portfolio);
+		}
+		return new Map(
+			[...grouped.entries()].map(([ownerId, portfolio]) => [
+				ownerId,
+				portfolio.map(({ ownerId: _ownerId, ...gym }) => gym),
+			]),
+		);
+	};
+
 	getOverview = async () => {
 		const [
 			gyms,
@@ -176,7 +211,7 @@ export class AdminService {
 					createdAt: true,
 					isSuspended: true,
 					subscriptionStatus: true,
-					owner: { select: { username: true, email: true } },
+					owner: { select: { id: true, username: true, email: true } },
 					currentSubscription: {
 						select: {
 							status: true,
@@ -205,6 +240,9 @@ export class AdminService {
 				_sum: { amount: true },
 			}),
 		]);
+		const ownerGyms = await this.getOwnerGymPortfolios([
+			...new Set(gyms.map((gym) => gym.owner.id)),
+		]);
 
 		const gymBySubscription = new Map(subscriptions.map((sub) => [sub.id, sub.gymId]));
 		const revenueByGym = new Map<string, number>();
@@ -227,6 +265,10 @@ export class AdminService {
 			};
 			return {
 				...gym,
+				owner: {
+					...gym.owner,
+					gyms: ownerGyms.get(gym.owner.id) ?? [],
+				},
 				memberCount: gym._count.members,
 				subscriptionRevenue: revenueByGym.get(gym.id) ?? 0,
 				gymCollections: collectionsByGym.get(gym.id) ?? 0,
@@ -264,7 +306,7 @@ export class AdminService {
 					isDeleted: true,
 					isSuspended: true,
 					subscriptionStatus: true,
-					owner: { select: { username: true, email: true } },
+					owner: { select: { id: true, username: true, email: true } },
 					currentSubscription: {
 						select: {
 							status: true,
@@ -284,6 +326,9 @@ export class AdminService {
 				},
 			}),
 			client.gym.count({ where }),
+		]);
+		const ownerGyms = await this.getOwnerGymPortfolios([
+			...new Set(gyms.map((gym) => gym.owner.id)),
 		]);
 		const gymIds = gyms.map((gym) => gym.id);
 		const subscriptions = gymIds.length
@@ -338,7 +383,10 @@ export class AdminService {
 					isDeleted: gym.isDeleted,
 					isSuspended: gym.isSuspended,
 					subscriptionStatus: gym.subscriptionStatus,
-					owner: gym.owner,
+					owner: {
+						...gym.owner,
+						gyms: ownerGyms.get(gym.owner.id) ?? [],
+					},
 					currentSubscription: gym.currentSubscription,
 					memberCount: gym._count.members,
 					subscriptionRevenue: revenueByGym.get(gym.id) ?? 0,
@@ -446,7 +494,30 @@ export class AdminService {
 						plan: { select: { name: true, price: true, billingCycle: true } },
 					},
 				},
-				owner: { select: { id: true, username: true, email: true, createdAt: true } },
+				owner: {
+					select: {
+						id: true,
+						username: true,
+						email: true,
+						createdAt: true,
+						gym: {
+							where: { isDeleted: false },
+							orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+							select: {
+								id: true,
+								name: true,
+								subscriptionStatus: true,
+								currentSubscription: {
+									select: {
+										status: true,
+										currentPeriodEnd: true,
+										plan: { select: { name: true } },
+									},
+								},
+							},
+						},
+					},
+				},
 				gymProfile: true,
 				settings: { select: { biometricPreference: true } },
 				machines: {
@@ -496,12 +567,14 @@ export class AdminService {
 		if (!gym) {
 			throw new AppError("Gym not found", 404);
 		}
+		const { gym: ownerGyms, ...owner } = gym.owner;
 		const now = new Date();
 		const activeMachineAddons = gym.machineAddonPurchases.filter(
 			(addon) => addon.status === "ACTIVE" && addon.expiresAt && addon.expiresAt > now,
 		);
 		return {
 			...gym,
+			owner: { ...owner, gyms: ownerGyms },
 			machineAddonPrice: MACHINE_ADDON_AMOUNT_MINOR / 100,
 			paidMachineCount: activeMachineAddons.length,
 			availableAddonCount: activeMachineAddons.filter((addon) => !addon.machine).length,

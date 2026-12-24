@@ -1,6 +1,13 @@
 import type { NextFunction, Request, Response } from "express";
 import { AuthError, AuthErrorCode } from "../../shared/errors/auth-errors";
-import { changePasswordSchema, deviceTokenSchema, loginSchema, registerSchema } from "../../shared/types/auth.types";
+import {
+	changePasswordSchema,
+	deviceTokenSchema,
+	loginSchema,
+	registerSchema,
+	selectOwnerGymSchema,
+} from "../../shared/types/auth.types";
+import { STAFF_FEATURES, staffChangePasswordSchema } from "../../shared/types/staff.types";
 import { AppLogger } from "../../shared/utils/logger";
 import { client } from "../../shared/utils/prisma";
 import { AuthService } from "../services/auth.service";
@@ -31,6 +38,24 @@ export class AuthController {
 
 		res.status(200).json(result);
 	};
+	selectOwnerGym = async (req: Request, res: Response) => {
+		if (req.user?.role !== "OWNER" || !req.user.userId) {
+			throw new AuthError(AuthErrorCode.FORBIDDEN, "Owner account required.");
+		}
+		const { gymId } = selectOwnerGymSchema.parse(req.body);
+		const tokens = await this.authService.selectOwnerGym(req.user.userId, gymId);
+		const user = await client.user.findUnique({
+			where: { id: req.user.userId },
+			select: { id: true, username: true, email: true, role: true },
+		});
+		if (!user) {
+			throw new AuthError(AuthErrorCode.FORBIDDEN, "Owner account was not found.");
+		}
+		res.status(200).json({
+			success: true,
+			data: { user: { ...user, gymId }, tokens },
+		});
+	};
 	me = async (req: Request, res: Response, _next: NextFunction) => {
 		const user = req.user;
 		if (!user || !req.user) {
@@ -41,6 +66,48 @@ export class AuthController {
 			req.user.gymId = gymId;
 			user.gymId = gymId;
 		}
+		if (user.role === "STAFF") {
+			if (!user.staffId || !user.gymId) {
+				throw new AuthError(AuthErrorCode.FORBIDDEN, "Staff profile not found.");
+			}
+			const staffId = user.staffId;
+			const gymId = user.gymId;
+			const staff = await client.staffProfile.findFirst({
+				where: {
+					id: staffId,
+					userId: user.userId,
+					gymId,
+					isActive: true,
+				},
+				include: {
+					user: { select: { mustChangePassword: true } },
+					permissions: true,
+				},
+			});
+			if (!staff) {
+				throw new AuthError(AuthErrorCode.FORBIDDEN, "Staff account is inactive.");
+			}
+			return res.status(200).json({
+				...user,
+				gymId: staff.gymId,
+				staffId: staff.id,
+				fullName: staff.fullName,
+				designation: staff.designation,
+				mustChangePassword: staff.user.mustChangePassword,
+				permissions: Object.fromEntries(
+					STAFF_FEATURES.map((feature) => {
+						const permission = staff.permissions.find((row) => row.feature === feature);
+						return [
+							feature,
+							{
+								read: permission?.canRead ?? false,
+								write: permission?.canWrite ?? false,
+							},
+						];
+					}),
+				),
+			});
+		}
 		return res.status(200).json(user);
 	};
 	changePassword = async (req: Request, res: Response, _next: NextFunction) => {
@@ -50,6 +117,15 @@ export class AuthController {
 		}
 		const data = changePasswordSchema.parse(req.body);
 		await this.memberService.changePasswordMember(data);
+		return res.status(204).json({});
+	};
+	changeStaffPassword = async (req: Request, res: Response) => {
+		const user = req.user;
+		if (!user?.userId || user.role !== "STAFF") {
+			throw new AuthError(AuthErrorCode.FORBIDDEN, "Staff account required.");
+		}
+		const data = staffChangePasswordSchema.parse(req.body);
+		await this.authService.changePassword(user.userId, data.oldPassword, data.newPassword);
 		return res.status(204).json({});
 	};
 

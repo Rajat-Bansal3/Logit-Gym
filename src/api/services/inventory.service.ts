@@ -20,8 +20,12 @@ export class InventoryService {
         return { message: "products fetched", success: true, data: products };
     }
 
-    async createProduct(gymId: string, data: CreateProductInput): Promise<BaseResponse<unknown>> {
-        const product = await this.repo.createProduct(gymId, data);
+    async createProduct(
+		gymId: string,
+		data: CreateProductInput,
+		actorUserId: string,
+	): Promise<BaseResponse<unknown>> {
+        const product = await this.repo.createProduct(gymId, data, actorUserId);
         return { message: "product created", success: true, data: product };
     }
 
@@ -29,18 +33,27 @@ export class InventoryService {
         productId: string,
         gymId: string,
         data: UpdateProductInput,
+		actorUserId: string,
     ): Promise<BaseResponse<unknown>> {
-        const product = await this.repo.updateProduct(productId, gymId, data);
+        const product = await this.repo.updateProduct(productId, gymId, data, actorUserId);
         return { message: "product updated", success: true, data: product };
     }
 
-    async deleteProduct(productId: string, gymId: string): Promise<BaseResponse<null>> {
-        await this.repo.deleteProduct(productId, gymId);
+    async deleteProduct(
+		productId: string,
+		gymId: string,
+		actorUserId: string,
+	): Promise<BaseResponse<null>> {
+        await this.repo.deleteProduct(productId, gymId, actorUserId);
         return { message: "product deleted", success: true, data: null };
     }
 
-    async createSale(gymId: string, data: CreateSaleInput): Promise<BaseResponse<unknown>> {
-        const sale = await this.repo.createSale(gymId, data);
+	async createSale(
+		gymId: string,
+		data: CreateSaleInput,
+		createdById: string,
+	): Promise<BaseResponse<unknown>> {
+		const sale = await this.repo.createSale(gymId, data, createdById);
         return { message: "sale recorded", success: true, data: sale };
     }
 
@@ -49,8 +62,8 @@ export class InventoryService {
         return { message: "sales fetched", success: true, data: sales };
     }
 
-    async deleteSale(saleId: string, gymId: string): Promise<BaseResponse<null>> {
-        await this.repo.deleteSale(saleId, gymId);
+    async deleteSale(saleId: string, gymId: string, actorUserId: string): Promise<BaseResponse<null>> {
+        await this.repo.deleteSale(saleId, gymId, actorUserId);
         return { message: "sale deleted and stock restored", success: true, data: null };
     }
 }
