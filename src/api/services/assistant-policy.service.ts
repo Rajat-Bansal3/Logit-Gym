@@ -3,10 +3,14 @@ import { client } from "../../shared/utils/prisma";
 
 export const ASSISTANT_READ_INTENTS = [
 	"MEMBER_SEARCH",
+	"EXPIRING_MEMBERS",
 	"EXPIRED_MEMBERS",
+	"DELETED_MEMBERS",
 	"ATTENDANCE_SUMMARY",
 	"FINANCE_SUMMARY",
 	"GYM_PROFILE",
+	"STAFF_LIST",
+	"STAFF_ACTIVITY",
 ] as const;
 
 const assistantReadIntentSchema = z.enum(ASSISTANT_READ_INTENTS);

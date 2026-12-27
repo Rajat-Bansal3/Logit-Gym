@@ -529,7 +529,7 @@ model AssistantPolicyConfig {
   version           Int      @default(1)
   enabled           Boolean  @default(true)
   minimumConfidence Float    @default(0.7)
-  enabledIntents    String[] @default(["MEMBER_SEARCH", "EXPIRED_MEMBERS", "ATTENDANCE_SUMMARY", "FINANCE_SUMMARY", "GYM_PROFILE"])
+  enabledIntents    String[] @default(["MEMBER_SEARCH", "EXPIRING_MEMBERS", "EXPIRED_MEMBERS", "DELETED_MEMBERS", "ATTENDANCE_SUMMARY", "FINANCE_SUMMARY", "GYM_PROFILE", "STAFF_LIST", "STAFF_ACTIVITY"])
   readOnlyNotice    String   @default("Read-only test assistant. It can view permitted gym data, but cannot change records or send messages. Chat history stays on this device.")
   updatedBy         String?
   createdAt         DateTime @default(now())
@@ -646,6 +646,8 @@ model StaffProfile {
   fullName      String
   designation   String
   phone         String?
+  salaryAmount  Decimal?         @db.Decimal(10, 2)
+  dateJoined    DateTime?         @db.Date
   isActive      Boolean          @default(true)
   createdAt     DateTime         @default(now())
   updatedAt     DateTime         @updatedAt

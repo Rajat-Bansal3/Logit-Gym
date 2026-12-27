@@ -95,6 +95,8 @@ export class StaffService {
 			fullName: profile.fullName,
 			designation: profile.designation,
 			isActive: profile.isActive,
+			salaryAmount: profile.salaryAmount,
+			dateJoined: profile.dateJoined,
 			mustChangePassword: profile.user.mustChangePassword,
 			permissions: permissionObject(profile.permissions),
 			createdAt: profile.createdAt,
@@ -121,6 +123,12 @@ export class StaffService {
 					fullName: input.fullName,
 					designation: input.designation,
 					phone: input.phone,
+					...(input.salaryAmount !== undefined && {
+						salaryAmount: input.salaryAmount,
+					}),
+					...(input.dateJoined !== undefined && {
+						dateJoined: new Date(`${input.dateJoined}T00:00:00.000Z`),
+					}),
 					user: {
 						create: {
 							username: input.username,
@@ -149,11 +157,49 @@ export class StaffService {
 			fullName: profile.fullName,
 			designation: profile.designation,
 			isActive: profile.isActive,
+			salaryAmount: profile.salaryAmount,
+			dateJoined: profile.dateJoined,
 			mustChangePassword: profile.user.mustChangePassword,
 			permissions: permissionObject(profile.permissions),
 			temporaryPassword,
 			createdAt: profile.createdAt,
 			updatedAt: profile.updatedAt,
+		};
+	}
+
+	async resetCredentials(gymId: string, staffId: string, user: AuthenticatedUser) {
+		await this.assertGymOwner(gymId, user);
+		const temporaryPassword = randomBytes(18).toString("base64url");
+		const password = await this.authService.hashPassword(temporaryPassword);
+		const profile = await client.$transaction(async (tx) => {
+			const existing = await tx.staffProfile.findFirst({
+				where: { id: staffId, gymId, isActive: true },
+				include: staffInclude,
+			});
+			if (!existing) {
+				throw new AuthError(AuthErrorCode.NOT_FOUND, "Active staff profile not found.");
+			}
+			await tx.user.update({
+				where: { id: existing.user.id },
+				data: { password, mustChangePassword: true },
+			});
+			return existing;
+		});
+
+		return {
+			id: profile.id,
+			userId: profile.user.id,
+			username: profile.user.username,
+			email: profile.user.email,
+			phone: profile.phone,
+			fullName: profile.fullName,
+			designation: profile.designation,
+			isActive: profile.isActive,
+			salaryAmount: profile.salaryAmount,
+			dateJoined: profile.dateJoined,
+			mustChangePassword: true,
+			permissions: permissionObject(profile.permissions),
+			temporaryPassword,
 		};
 	}
 
@@ -190,6 +236,13 @@ export class StaffService {
 					...(input.fullName !== undefined && { fullName: input.fullName }),
 					...(input.designation !== undefined && { designation: input.designation }),
 					...(input.phone !== undefined && { phone: input.phone }),
+					...(input.salaryAmount !== undefined && {
+						salaryAmount: input.salaryAmount,
+					}),
+					...(input.dateJoined !== undefined && {
+						dateJoined:
+							input.dateJoined === null ? null : new Date(`${input.dateJoined}T00:00:00.000Z`),
+					}),
 					...(input.isActive !== undefined && { isActive: input.isActive }),
 				},
 			});
@@ -208,6 +261,8 @@ export class StaffService {
 			fullName: profile.fullName,
 			designation: profile.designation,
 			isActive: profile.isActive,
+			salaryAmount: profile.salaryAmount,
+			dateJoined: profile.dateJoined,
 			mustChangePassword: profile.user.mustChangePassword,
 			permissions: permissionObject(profile.permissions),
 			createdAt: profile.createdAt,

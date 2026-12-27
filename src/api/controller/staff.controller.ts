@@ -42,6 +42,21 @@ export class StaffController {
 		}
 	};
 
+	resetCredentials = async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const { gymId, staffId } = this.params(req);
+			if (!staffId || !req.user) {
+				throw new AuthError(AuthErrorCode.BAD_REQUEST);
+			}
+			res.status(200).json({
+				success: true,
+				data: await this.service.resetCredentials(gymId, staffId, req.user),
+			});
+		} catch (error) {
+			next(error);
+		}
+	};
+
 	update = async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			const { gymId, staffId } = this.params(req);

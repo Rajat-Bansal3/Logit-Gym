@@ -71,6 +71,8 @@ export const createStaffSchema = z.object({
 	phone: staffPhoneSchema,
 	fullName: z.string().trim().min(1).max(120),
 	designation: z.string().trim().min(1).max(80),
+	salaryAmount: z.number().finite().min(0).max(99_999_999.99).optional(),
+	dateJoined: z.iso.date().optional(),
 	permissions: staffPermissionsUpdateSchema.optional(),
 });
 export type CreateStaffInput = z.infer<typeof createStaffSchema>;
@@ -82,6 +84,8 @@ export const updateStaffSchema = z
 		phone: z.union([staffPhoneSchema, z.null()]).optional(),
 		fullName: z.string().trim().min(1).max(120).optional(),
 		designation: z.string().trim().min(1).max(80).optional(),
+		salaryAmount: z.union([z.number().finite().min(0).max(99_999_999.99), z.null()]).optional(),
+		dateJoined: z.union([z.iso.date(), z.null()]).optional(),
 		isActive: z.boolean().optional(),
 		permissions: staffPermissionsUpdateSchema.optional(),
 	})

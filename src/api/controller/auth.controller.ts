@@ -80,7 +80,13 @@ export class AuthController {
 					isActive: true,
 				},
 				include: {
-					user: { select: { mustChangePassword: true } },
+					user: {
+						select: {
+							username: true,
+							email: true,
+							mustChangePassword: true,
+						},
+					},
 					permissions: true,
 				},
 			});
@@ -93,6 +99,11 @@ export class AuthController {
 				staffId: staff.id,
 				fullName: staff.fullName,
 				designation: staff.designation,
+				username: staff.user.username,
+				email: staff.user.email,
+				phone: staff.phone,
+				salaryAmount: staff.salaryAmount,
+				dateJoined: staff.dateJoined,
 				mustChangePassword: staff.user.mustChangePassword,
 				permissions: Object.fromEntries(
 					STAFF_FEATURES.map((feature) => {
