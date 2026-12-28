@@ -9,6 +9,7 @@ import { roleMiddleware } from "../../middleware/role.middleware";
 import memberRouter from "../v1/member.routes";
 import activityRouter from "./activity.routes";
 import staffRouter from "./staff.routes";
+import workoutRouter from "./workout-gym.routes";
 
 const upload = multer({
 	storage: multer.memoryStorage(),
@@ -27,6 +28,7 @@ router.use(authMiddleware);
 router.use("/:gymId/members", memberRouter);
 router.use("/:gymId/staff", staffRouter);
 router.use("/:gymId/activity", activityRouter);
+router.use("/:gymId/workouts", workoutRouter);
 router.get("/referrals", roleMiddleware("OWNER"), catchAsync(referralController.getOwnerOverview));
 /**
  * Create a new gym

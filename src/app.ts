@@ -25,6 +25,17 @@ export const createApp = () => {
 		}),
 	);
 	app.use("/uploads", express.static(path.join(process.cwd(), "/uploads")));
+	const exerciseAssetsDirectory = env.EXERCISE_ASSETS_DIR?.trim()
+		? path.resolve(env.EXERCISE_ASSETS_DIR.trim())
+		: path.join(process.cwd(), "exercise-assets");
+	app.use(
+		"/exercise-assets",
+		express.static(exerciseAssetsDirectory, {
+			index: false,
+			maxAge: "1y",
+			immutable: true,
+		}),
+	);
 
 	const webhookController = new WebhookController();
 
@@ -58,6 +69,7 @@ export const createApp = () => {
 		});
 	});
 	app.use("/api/v1/auth", require("./api/routes/v1/auth.routes").default);
+	app.use("/api/v1/workouts", require("./api/routes/v1/workout-config.routes").default);
 	app.use("/api/v1/assistant", require("./api/routes/v1/assistant.routes").default);
 	app.use("/api/v1/admin", require("./api/routes/v1/admin.routes").default);
 	app.use("/api/v1/gym", require("./api/routes/v1/whatsapp.routes").default);

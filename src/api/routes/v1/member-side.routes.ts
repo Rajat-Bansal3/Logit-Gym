@@ -2,6 +2,7 @@ import { Router } from "express";
 import { MemberController } from "../../controller/member.controller";
 import { authMiddleware } from "../../middleware/auth.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
+import workoutRouter from "./workout-member.routes";
 
 const router = Router({ mergeParams: true });
 
@@ -24,5 +25,6 @@ router.get("/profile", roleMiddleware("MEMBER"), memberController.profile);
 router.get("/dashboard", roleMiddleware("MEMBER"), memberController.getMemberDashboard);
 
 router.get("/occupancy", roleMiddleware("MEMBER"), memberController.getGymOccupancy);
+router.use("/workouts", workoutRouter);
 
 export default router;

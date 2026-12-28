@@ -7,6 +7,7 @@ export const STAFF_FEATURES = [
 	"inventory",
 	"enquiries",
 	"activity",
+	"workouts",
 ] as const;
 export type StaffFeature = (typeof STAFF_FEATURES)[number];
 
@@ -18,6 +19,7 @@ export const staffPermissionsSchema = z
 		inventory: z.object({ read: z.boolean(), write: z.boolean() }),
 		enquiries: z.object({ read: z.boolean(), write: z.boolean() }),
 		activity: z.object({ read: z.boolean(), write: z.boolean() }),
+		workouts: z.object({ read: z.boolean(), write: z.boolean() }),
 	})
 	.strict();
 
@@ -34,6 +36,7 @@ export const staffPermissionsUpdateSchema = z
 		inventory: permissionUpdateSchema.optional(),
 		enquiries: permissionUpdateSchema.optional(),
 		activity: permissionUpdateSchema.optional(),
+		workouts: permissionUpdateSchema.optional(),
 	})
 	.strict();
 

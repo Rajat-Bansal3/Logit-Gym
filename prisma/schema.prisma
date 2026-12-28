@@ -8,24 +8,27 @@ datasource db {
 }
 
 model User {
-  id               String          @id @default(cuid())
-  email            String?
-  username         String          @unique
-  password         String
-  referralCode     String?         @unique
-  role             UserRole
-  mustChangePassword Boolean       @default(false)
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
-  gym              Gym[]
-  member           Member?
-  sentReferrals    OwnerReferral[] @relation("OwnerReferralSender")
-  receivedReferral OwnerReferral?  @relation("OwnerReferralRecipient")
-  staffProfile     StaffProfile?
-  createdMembers   Member[]        @relation("MemberCreator")
-  createdSales     Sale[]          @relation("SaleCreator")
-  createdPayments  Payment[]       @relation("PaymentCreator")
-  activityLogs     ActivityLog[]
+  id                      String            @id @default(cuid())
+  email                   String?
+  username                String            @unique
+  password                String
+  referralCode            String?           @unique
+  role                    UserRole
+  mustChangePassword      Boolean           @default(false)
+  createdAt               DateTime          @default(now())
+  updatedAt               DateTime          @updatedAt
+  gym                     Gym[]
+  member                  Member?
+  sentReferrals           OwnerReferral[]   @relation("OwnerReferralSender")
+  receivedReferral        OwnerReferral?    @relation("OwnerReferralRecipient")
+  staffProfile            StaffProfile?
+  createdMembers          Member[]          @relation("MemberCreator")
+  createdSales            Sale[]            @relation("SaleCreator")
+  createdPayments         Payment[]         @relation("PaymentCreator")
+  activityLogs            ActivityLog[]
+  workoutTemplatesCreated WorkoutTemplate[] @relation("WorkoutTemplateCreator")
+  createdMemberWorkouts   MemberWorkout[]   @relation("MemberWorkoutCreator")
+  assignedMemberWorkouts  MemberWorkout[]   @relation("MemberWorkoutAssigner")
 
   deviceTokens DeviceToken[]
 
@@ -76,6 +79,8 @@ model Gym {
   enquiries                      GymEnquiry[]
   staffProfiles                  StaffProfile[]
   activityLogs                   ActivityLog[]
+  workoutTemplates               WorkoutTemplate[]
+  memberWorkouts                 MemberWorkout[]
 
   @@index([ownerId, isDeleted])
   @@map("gyms")
@@ -157,6 +162,7 @@ model Member {
   createdBy           User?             @relation("MemberCreator", fields: [createdById], references: [id], onDelete: SetNull)
   whatsappConsent     WhatsAppConsent?
   whatsappMessages    WhatsAppMessage[]
+  workoutRoutines     MemberWorkout[]
 
   @@unique([gymId, membershipCode])
   @@unique([gymId, phone])
@@ -224,15 +230,15 @@ model Membership {
 }
 
 model GymEnquiry {
-  id              String   @id @default(cuid())
-  gymId           String
-  name            String
-  whatsappNumber  String
-  remarks         String?
-  whatsappOptIn   Boolean  @default(false)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  gym             Gym      @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  id             String   @id @default(cuid())
+  gymId          String
+  name           String
+  whatsappNumber String
+  remarks        String?
+  whatsappOptIn  Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  gym            Gym      @relation(fields: [gymId], references: [id], onDelete: Cascade)
 
   @@index([gymId, createdAt])
   @@map("gym_enquiries")
@@ -640,32 +646,32 @@ model Sale {
 }
 
 model StaffProfile {
-  id            String           @id @default(cuid())
-  gymId         String
-  userId        String           @unique
-  fullName      String
-  designation   String
-  phone         String?
-  salaryAmount  Decimal?         @db.Decimal(10, 2)
-  dateJoined    DateTime?         @db.Date
-  isActive      Boolean          @default(true)
-  createdAt     DateTime         @default(now())
-  updatedAt     DateTime         @updatedAt
-  gym           Gym              @relation(fields: [gymId], references: [id], onDelete: Cascade)
-  user          User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  permissions   StaffPermission[]
+  id           String            @id @default(cuid())
+  gymId        String
+  userId       String            @unique
+  fullName     String
+  designation  String
+  phone        String?
+  salaryAmount Decimal?          @db.Decimal(10, 2)
+  dateJoined   DateTime?         @db.Date
+  isActive     Boolean           @default(true)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  gym          Gym               @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permissions  StaffPermission[]
 
   @@index([gymId, isActive])
   @@map("staff_profiles")
 }
 
 model StaffPermission {
-  id          String      @id @default(cuid())
-  staffId     String
-  feature     String
-  canRead     Boolean     @default(false)
-  canWrite    Boolean     @default(false)
-  staff       StaffProfile @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  id       String       @id @default(cuid())
+  staffId  String
+  feature  String
+  canRead  Boolean      @default(false)
+  canWrite Boolean      @default(false)
+  staff    StaffProfile @relation(fields: [staffId], references: [id], onDelete: Cascade)
 
   @@unique([staffId, feature])
   @@index([staffId])
@@ -687,6 +693,88 @@ model ActivityLog {
   @@index([gymId, createdAt])
   @@index([actorUserId])
   @@map("activity_logs")
+}
+
+model WorkoutTemplate {
+  id              String                @id @default(cuid())
+  gymId           String
+  createdByUserId String
+  name            String
+  description     String?
+  catalogVersion  String                @default("v2.0.2")
+  isActive        Boolean               @default(true)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  gym             Gym                   @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  createdBy       User                  @relation("WorkoutTemplateCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  items           WorkoutTemplateItem[]
+  assignedCopies  MemberWorkout[]
+
+  @@index([gymId, isActive, updatedAt])
+  @@index([createdByUserId])
+  @@map("workout_templates")
+}
+
+model WorkoutTemplateItem {
+  id           String          @id @default(cuid())
+  templateId   String
+  exerciseId   String
+  exerciseName String
+  position     Int
+  sets         Int
+  repsMin      Int
+  repsMax      Int?
+  restSeconds  Int?
+  notes        String?
+  template     WorkoutTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@unique([templateId, position])
+  @@index([templateId])
+  @@map("workout_template_items")
+}
+
+model MemberWorkout {
+  id               String              @id @default(cuid())
+  gymId            String
+  memberId         String
+  sourceTemplateId String?
+  createdByUserId  String?
+  assignedByUserId String?
+  origin           String              @default("PERSONAL")
+  name             String
+  description      String?
+  catalogVersion   String              @default("v2.0.2")
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  gym              Gym                 @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  member           Member              @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  sourceTemplate   WorkoutTemplate?    @relation(fields: [sourceTemplateId], references: [id], onDelete: SetNull)
+  createdBy        User?               @relation("MemberWorkoutCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  assignedBy       User?               @relation("MemberWorkoutAssigner", fields: [assignedByUserId], references: [id], onDelete: SetNull)
+  items            MemberWorkoutItem[]
+
+  @@index([gymId, memberId, createdAt])
+  @@index([sourceTemplateId])
+  @@index([assignedByUserId])
+  @@map("member_workouts")
+}
+
+model MemberWorkoutItem {
+  id           String        @id @default(cuid())
+  workoutId    String
+  exerciseId   String
+  exerciseName String
+  position     Int
+  sets         Int
+  repsMin      Int
+  repsMax      Int?
+  restSeconds  Int?
+  notes        String?
+  workout      MemberWorkout @relation(fields: [workoutId], references: [id], onDelete: Cascade)
+
+  @@unique([workoutId, position])
+  @@index([workoutId])
+  @@map("member_workout_items")
 }
 
 model SaleItem {
