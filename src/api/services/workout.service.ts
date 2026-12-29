@@ -2,7 +2,11 @@ import { UserRole } from "../../generated/enums";
 import { AppError } from "../../shared/errors/app-errors";
 import { AuthError, AuthErrorCode } from "../../shared/errors/auth-errors";
 import type { AuthenticatedUser } from "../../shared/types/auth.types";
-import type { WorkoutRoutineInput } from "../../shared/types/workout.types";
+import type {
+	WorkoutRoutineInput,
+	WorkoutScheduleInput,
+	WorkoutSessionInput,
+} from "../../shared/types/workout.types";
 import { client } from "../../shared/utils/prisma";
 
 const routineInclude = {
@@ -19,6 +23,10 @@ const itemData = (items: WorkoutRoutineInput["items"]) =>
 		restSeconds: item.restSeconds ?? null,
 		notes: item.notes || null,
 	}));
+
+const sessionInclude = {
+	items: { orderBy: { position: "asc" as const } },
+};
 
 export class WorkoutService {
 	private get catalogVersion() {
@@ -242,10 +250,283 @@ export class WorkoutService {
 		}
 		const member = await client.member.findFirst({
 			where: { id: user.memberId, gymId: user.gymId, userId: user.userId, isDeleted: false },
-			select: { id: true, gymId: true },
+			select: { id: true, gymId: true, weight: true, age: true, dateOfBirth: true },
 		});
 		if (!member) throw new AuthError(AuthErrorCode.FORBIDDEN);
 		return member;
+	}
+
+	async getMemberSchedule(user: AuthenticatedUser) {
+		const member = await this.requireMember(user);
+		return client.memberWorkoutSchedule.findMany({
+			where: { memberId: member.id, gymId: member.gymId },
+			include: {
+				workout: {
+					include: {
+						...routineInclude,
+						items: { orderBy: { position: "asc" } },
+					},
+				},
+			},
+			orderBy: { dayOfWeek: "asc" },
+		});
+	}
+
+	async saveMemberSchedule(input: WorkoutScheduleInput, user: AuthenticatedUser) {
+		const member = await this.requireMember(user);
+		const workoutIds = [...new Set(input.days.map((day) => day.workoutId))];
+		if (workoutIds.length) {
+			const available = await client.memberWorkout.findMany({
+				where: {
+					id: { in: workoutIds },
+					memberId: member.id,
+					gymId: member.gymId,
+					origin: { in: ["PERSONAL", "ASSIGNED"] },
+				},
+				select: { id: true },
+			});
+			if (available.length !== workoutIds.length) {
+				throw new AuthError(
+					AuthErrorCode.BAD_REQUEST,
+					"Choose workouts from your own account or assignments.",
+				);
+			}
+		}
+
+		return client.$transaction(async (tx) => {
+			await tx.memberWorkoutSchedule.deleteMany({
+				where: { memberId: member.id, gymId: member.gymId },
+			});
+			if (input.days.length) {
+				const now = new Date();
+				await tx.memberWorkoutSchedule.createMany({
+					data: input.days.map((day) => ({
+						gymId: member.gymId,
+						memberId: member.id,
+						workoutId: day.workoutId,
+						dayOfWeek: day.dayOfWeek,
+						updatedAt: now,
+					})),
+				});
+			}
+			return tx.memberWorkoutSchedule.findMany({
+				where: { memberId: member.id, gymId: member.gymId },
+				include: {
+					workout: {
+						include: {
+							...routineInclude,
+							items: { orderBy: { position: "asc" } },
+						},
+					},
+				},
+				orderBy: { dayOfWeek: "asc" },
+			});
+		});
+	}
+
+	private ageAtSessionDate(
+		member: { age: number | null; dateOfBirth: Date | null },
+		sessionDate: string,
+	) {
+		if (!member.dateOfBirth) return member.age;
+		const onDate = new Date(`${sessionDate}T00:00:00.000Z`);
+		let age = onDate.getUTCFullYear() - member.dateOfBirth.getUTCFullYear();
+		const birthdayNotReached =
+			onDate.getUTCMonth() < member.dateOfBirth.getUTCMonth() ||
+			(onDate.getUTCMonth() === member.dateOfBirth.getUTCMonth() &&
+				onDate.getUTCDate() < member.dateOfBirth.getUTCDate());
+		if (birthdayNotReached) age -= 1;
+		return age;
+	}
+
+	async completeMemberWorkout(
+		workoutId: string,
+		input: WorkoutSessionInput,
+		user: AuthenticatedUser,
+	) {
+		const member = await this.requireMember(user);
+		const previous = await client.memberWorkoutSession.findUnique({
+			where: {
+				memberId_clientRequestId: {
+					memberId: member.id,
+					clientRequestId: input.clientRequestId,
+				},
+			},
+			include: sessionInclude,
+		});
+		if (previous) {
+			if (previous.workoutId !== workoutId) {
+				throw new AuthError(AuthErrorCode.BAD_REQUEST, "This workout log request has already been used.");
+			}
+			return previous;
+		}
+
+		const workout = await client.memberWorkout.findFirst({
+			where: {
+				id: workoutId,
+				memberId: member.id,
+				gymId: member.gymId,
+				origin: { in: ["PERSONAL", "ASSIGNED"] },
+			},
+			include: { items: { orderBy: { position: "asc" } } },
+		});
+		if (!workout) {
+			throw new AuthError(AuthErrorCode.NOT_FOUND, "This workout is no longer available.");
+		}
+
+		const logItems = new Map(input.items.map((item) => [item.position, item]));
+		if (
+			logItems.size !== workout.items.length ||
+			workout.items.some((item) => {
+				const logItem = logItems.get(item.position);
+				return (
+					!logItem ||
+					logItem.exerciseId !== item.exerciseId ||
+					logItem.setsDone > item.sets
+				);
+			})
+		) {
+			throw new AuthError(
+				AuthErrorCode.BAD_REQUEST,
+				"The workout changed while you were logging it. Refresh and try again.",
+			);
+		}
+		if (!input.items.some((item) => item.completed)) {
+			throw new AuthError(
+				AuthErrorCode.BAD_REQUEST,
+				"Mark at least one exercise complete before saving this workout.",
+			);
+		}
+
+		const age = this.ageAtSessionDate(member, input.sessionDate);
+		const bodyWeightKg =
+			member.weight !== null && member.weight >= 20 && member.weight <= 500
+				? member.weight
+				: null;
+		const canEstimateCalories =
+			input.durationMinutes !== undefined &&
+			input.durationMinutes !== null &&
+			bodyWeightKg !== null &&
+			(age === null || age >= 19);
+		const isOlderAdult = age !== null && age >= 60;
+		const calorieMet = canEstimateCalories ? (isOlderAdult ? 4.3 : 3.5) : null;
+		const oxygenBaselineMlKgMin = isOlderAdult ? 2.7 : 3.5;
+		const estimatedCaloriesKcal =
+			calorieMet === null || bodyWeightKg === null || input.durationMinutes == null
+				? null
+				: Math.round(
+						(calorieMet *
+							oxygenBaselineMlKgMin *
+							5 *
+							bodyWeightKg *
+							input.durationMinutes) /
+							1_000,
+					);
+		const calorieReference =
+			calorieMet === null
+				? null
+				: isOlderAdult
+					? "2024-older-adult-compendium-0205460"
+					: "2024-adult-compendium-02054";
+
+		return client.memberWorkoutSession.upsert({
+			where: {
+				memberId_clientRequestId: {
+					memberId: member.id,
+					clientRequestId: input.clientRequestId,
+				},
+			},
+			update: {},
+			create: {
+				gymId: member.gymId,
+				memberId: member.id,
+				workoutId: workout.id,
+				clientRequestId: input.clientRequestId,
+				workoutName: workout.name,
+				origin: workout.origin,
+				sessionDate: input.sessionDate,
+				timeZone: input.timeZone,
+				durationMinutes: input.durationMinutes ?? null,
+				bodyWeightKg: estimatedCaloriesKcal === null ? null : bodyWeightKg,
+				calorieMet,
+				estimatedCaloriesKcal,
+				calorieReference,
+				items: {
+					create: workout.items.map((item) => {
+						const loggedItem = logItems.get(item.position)!;
+						return {
+							exerciseId: item.exerciseId,
+							exerciseName: item.exerciseName,
+							position: item.position,
+							completed: loggedItem.completed,
+							plannedSets: item.sets,
+							setsDone: loggedItem.setsDone,
+							repsPerSet: loggedItem.repsPerSet ?? null,
+							loadKg: loggedItem.loadKg ?? null,
+						};
+					}),
+				},
+			},
+			include: sessionInclude,
+		});
+	}
+
+	async listMemberWorkoutSessions(
+		user: AuthenticatedUser,
+		from: string,
+		to: string,
+	) {
+		const member = await this.requireMember(user);
+		return client.memberWorkoutSession.findMany({
+			where: {
+				memberId: member.id,
+				gymId: member.gymId,
+				sessionDate: { gte: from, lte: to },
+			},
+			include: sessionInclude,
+			orderBy: [{ sessionDate: "desc" }, { completedAt: "desc" }],
+			take: 1000,
+		});
+	}
+
+	async listGymWorkoutProgress(
+		gymId: string,
+		user: AuthenticatedUser,
+		from: string,
+		to: string,
+	) {
+		await this.assertGymAccess(gymId, user);
+		return client.memberWorkoutSession.findMany({
+			where: {
+				gymId,
+				origin: "ASSIGNED",
+				sessionDate: { gte: from, lte: to },
+			},
+			select: {
+				id: true,
+				memberId: true,
+				workoutId: true,
+				workoutName: true,
+				sessionDate: true,
+				timeZone: true,
+				durationMinutes: true,
+				completedAt: true,
+				items: {
+					orderBy: { position: "asc" },
+					select: {
+						exerciseId: true,
+						exerciseName: true,
+						position: true,
+						completed: true,
+						plannedSets: true,
+						setsDone: true,
+					},
+				},
+				member: { select: { id: true, name: true, membershipCode: true } },
+			},
+			orderBy: [{ sessionDate: "desc" }, { completedAt: "desc" }],
+			take: 1000,
+		});
 	}
 
 	async listMemberWorkouts(user: AuthenticatedUser) {

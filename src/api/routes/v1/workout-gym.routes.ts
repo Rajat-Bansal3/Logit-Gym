@@ -23,5 +23,10 @@ router.get(
 	featurePermissionMiddleware("workouts", "read"),
 	controller.listAssignments,
 );
+router.get(
+	"/progress",
+	featurePermissionMiddleware("workouts", "read"),
+	controller.listGymWorkoutProgress,
+);
 
 export default router;

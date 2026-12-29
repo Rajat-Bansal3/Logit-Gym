@@ -81,6 +81,8 @@ model Gym {
   activityLogs                   ActivityLog[]
   workoutTemplates               WorkoutTemplate[]
   memberWorkouts                 MemberWorkout[]
+  memberWorkoutSchedules         MemberWorkoutSchedule[]
+  memberWorkoutSessions           MemberWorkoutSession[]
 
   @@index([ownerId, isDeleted])
   @@map("gyms")
@@ -163,6 +165,8 @@ model Member {
   whatsappConsent     WhatsAppConsent?
   whatsappMessages    WhatsAppMessage[]
   workoutRoutines     MemberWorkout[]
+  workoutSchedules    MemberWorkoutSchedule[]
+  workoutSessions     MemberWorkoutSession[]
 
   @@unique([gymId, membershipCode])
   @@unique([gymId, phone])
@@ -752,6 +756,8 @@ model MemberWorkout {
   createdBy        User?               @relation("MemberWorkoutCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
   assignedBy       User?               @relation("MemberWorkoutAssigner", fields: [assignedByUserId], references: [id], onDelete: SetNull)
   items            MemberWorkoutItem[]
+  schedules        MemberWorkoutSchedule[]
+  sessions         MemberWorkoutSession[]
 
   @@index([gymId, memberId, createdAt])
   @@index([sourceTemplateId])
@@ -775,6 +781,69 @@ model MemberWorkoutItem {
   @@unique([workoutId, position])
   @@index([workoutId])
   @@map("member_workout_items")
+}
+
+model MemberWorkoutSchedule {
+  id         String        @id @default(cuid())
+  gymId      String
+  memberId   String
+  workoutId  String
+  dayOfWeek  Int
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+  gym        Gym           @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  member     Member        @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  workout    MemberWorkout @relation(fields: [workoutId], references: [id], onDelete: Cascade)
+
+  @@unique([memberId, dayOfWeek])
+  @@index([gymId, memberId])
+  @@map("member_workout_schedules")
+}
+
+model MemberWorkoutSession {
+  id                      String                      @id @default(cuid())
+  gymId                   String
+  memberId                String
+  workoutId               String?
+  clientRequestId         String
+  workoutName             String
+  origin                  String
+  sessionDate             String
+  timeZone                String
+  durationMinutes         Int?
+  bodyWeightKg            Float?
+  calorieMet              Float?
+  estimatedCaloriesKcal   Int?
+  calorieReference        String?
+  createdAt               DateTime                    @default(now())
+  completedAt             DateTime                    @default(now())
+  gym                     Gym                         @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  member                  Member                      @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  workout                 MemberWorkout?              @relation(fields: [workoutId], references: [id], onDelete: SetNull)
+  items                   MemberWorkoutSessionItem[]
+
+  @@unique([memberId, clientRequestId])
+  @@index([gymId, origin, sessionDate])
+  @@index([memberId, sessionDate])
+  @@map("member_workout_sessions")
+}
+
+model MemberWorkoutSessionItem {
+  id           String               @id @default(cuid())
+  sessionId    String
+  exerciseId   String
+  exerciseName String
+  position     Int
+  completed    Boolean              @default(false)
+  plannedSets  Int
+  setsDone     Int                  @default(0)
+  repsPerSet   Int?
+  loadKg       Float?
+  session      MemberWorkoutSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, position])
+  @@index([sessionId])
+  @@map("member_workout_session_items")
 }
 
 model SaleItem {

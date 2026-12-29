@@ -2,7 +2,10 @@ import type { NextFunction, Request, Response } from "express";
 import { AuthError, AuthErrorCode } from "../../shared/errors/auth-errors";
 import {
 	workoutAssignmentSchema,
+	workoutDateRangeSchema,
 	workoutRoutineSchema,
+	workoutScheduleSchema,
+	workoutSessionSchema,
 } from "../../shared/types/workout.types";
 import { WorkoutService } from "../services/workout.service";
 
@@ -109,12 +112,84 @@ export class WorkoutController {
 		}
 	};
 
+	listGymWorkoutProgress = async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const { user, gymId } = this.gymRequest(req);
+			const { from, to } = workoutDateRangeSchema.parse({
+				from: req.query.from,
+				to: req.query.to,
+			});
+			res.status(200).json({
+				success: true,
+				data: await this.service.listGymWorkoutProgress(gymId, user, from, to),
+			});
+		} catch (error) {
+			next(error);
+		}
+	};
+
 	listMemberWorkouts = async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			if (!req.user) throw new AuthError(AuthErrorCode.UNAUTHORIZED);
 			res.status(200).json({
 				success: true,
 				data: await this.service.listMemberWorkouts(req.user),
+			});
+		} catch (error) {
+			next(error);
+		}
+	};
+
+	listMemberSchedule = async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			if (!req.user) throw new AuthError(AuthErrorCode.UNAUTHORIZED);
+			res.status(200).json({
+				success: true,
+				data: await this.service.getMemberSchedule(req.user),
+			});
+		} catch (error) {
+			next(error);
+		}
+	};
+
+	saveMemberSchedule = async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			if (!req.user) throw new AuthError(AuthErrorCode.UNAUTHORIZED);
+			const input = workoutScheduleSchema.parse(req.body);
+			res.status(200).json({
+				success: true,
+				data: await this.service.saveMemberSchedule(input, req.user),
+			});
+		} catch (error) {
+			next(error);
+		}
+	};
+
+	listMemberWorkoutSessions = async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			if (!req.user) throw new AuthError(AuthErrorCode.UNAUTHORIZED);
+			const { from, to } = workoutDateRangeSchema.parse({
+				from: req.query.from,
+				to: req.query.to,
+			});
+			res.status(200).json({
+				success: true,
+				data: await this.service.listMemberWorkoutSessions(req.user, from, to),
+			});
+		} catch (error) {
+			next(error);
+		}
+	};
+
+	completeMemberWorkout = async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			if (!req.user) throw new AuthError(AuthErrorCode.UNAUTHORIZED);
+			const workoutId = req.params.workoutId;
+			if (!workoutId || Array.isArray(workoutId)) throw new AuthError(AuthErrorCode.BAD_REQUEST);
+			const input = workoutSessionSchema.parse(req.body);
+			res.status(201).json({
+				success: true,
+				data: await this.service.completeMemberWorkout(workoutId, input, req.user),
 			});
 		} catch (error) {
 			next(error);
