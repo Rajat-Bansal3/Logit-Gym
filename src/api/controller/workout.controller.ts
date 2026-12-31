@@ -181,6 +181,20 @@ export class WorkoutController {
 		}
 	};
 
+	listMemberWorkoutRecords = async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			if (!req.user) {
+				throw new AuthError(AuthErrorCode.UNAUTHORIZED);
+			}
+			res.status(200).json({
+				success: true,
+				data: await this.service.listMemberWorkoutRecords(req.user),
+			});
+		} catch (error) {
+			next(error);
+		}
+	};
+
 	completeMemberWorkout = async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			if (!req.user) throw new AuthError(AuthErrorCode.UNAUTHORIZED);
